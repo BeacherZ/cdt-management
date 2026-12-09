@@ -11,11 +11,14 @@ const NET_MODE_OPTIONS: { value: NetMode; label: string }[] = [
   { value: 'shared_bw', label: '共享带宽' },
 ]
 
+/* 四个状态统一用「启用」这一条轴：胶囊只回答「探针在用没」，
+   上报不正常时补一个短后缀，不再混用「已生效 / 未启用」两套说法。
+   按钮也是同一条轴（生成令牌 → 已启用，停用探针 → 未启用）。 */
 const STATE_TEXT: Record<string, string> = {
   disabled: '未启用',
-  pending: '等待首次上报',
-  stale: '已过期（5 分钟没上报）',
-  active: '已生效',
+  pending: '已启用 · 待上报',
+  stale: '已启用 · 上报超时',
+  active: '已启用',
 }
 
 type Commands = { install: string; uninstall: string }
@@ -172,7 +175,11 @@ export default function ProbeCard({
         onClick={() => setOpen((prev) => !prev)}
       >
         <Radar size={13} aria-hidden />
-        <span className="probe-fold-title">高级选项 · 流量探针（可选）</span>
+        {/* 「（可选）」单独一层：手机端藏起来，省略号才不至于卡在括号上 */}
+        <span className="probe-fold-title">
+          {'高级选项 · 流量探针'}
+          <span className="probe-opt">（可选）</span>
+        </span>
         <span className={`probe-state is-${state}`}>{STATE_TEXT[state] ?? state}</span>
         <ChevronDown size={14} className="probe-caret" aria-hidden />
       </button>

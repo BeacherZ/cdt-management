@@ -5081,7 +5081,7 @@ input[type='number']::-webkit-inner-spin-button {
 }
 
 /* 状态胶囊：只表达「有没有在用」，不用颜色区分优先级，所以统一用中性灰，
-   只有「已生效」才用绿色 —— 那才是真的在补数据。 */
+   只有「已启用」才用绿色 —— 那才是真的在补数据。 */
 .probe-state {
   flex: none;
   padding: 2px 8px;
@@ -5197,33 +5197,10 @@ input[type='number']::-webkit-inner-spin-button {
     font-size: 12px;
   }
 
-  /* 过期原因写进胶囊后一行放不下（「已过期（5 分钟没上报）」约 135px，
-     标题本身要 170px）：只在过期时把折叠头改成两行 —— 标题独占第一行，
-     胶囊掉到第二行与标题文字左对齐。其他状态胶囊很短，仍是一行。
-     用 :has 精确限定，避免「未启用」也被拉成两行。 */
-  .probe-fold-head:has(.probe-state.is-stale) {
-    display: grid;
-    grid-template-columns: auto 1fr auto;
-    grid-template-areas:
-      'icon title caret'
-      '. state .';
-    row-gap: 3px;
-  }
-
-  .probe-fold-head:has(.probe-state.is-stale) > svg:not(.probe-caret) {
-    grid-area: icon;
-  }
-
-  .probe-fold-head:has(.probe-state.is-stale) .probe-fold-title {
-    grid-area: title;
-  }
-
-  .probe-fold-head:has(.probe-state.is-stale) .probe-state {
-    grid-area: state;
-    justify-self: start;
-  }
-
-  .probe-fold-head:has(.probe-state.is-stale) .probe-caret {
-    grid-area: caret;
+  /* 状态胶囊改短之后四种状态都能和标题挤在一行（最长「已启用 · 上报超时」约 102px），
+     原来为过期态单独开两行的 :has 规则没必要留着；
+     但宽度仍不够放「（可选）」，藏掉它，省略号才不至于卡在括号上。 */
+  .probe-opt {
+    display: none;
   }
 }
