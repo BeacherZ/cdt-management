@@ -82,9 +82,10 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # dev 只留一个 :dev：推之前先删掉当前带 dev 标签的那个版本。
+      # dev 只留最新一个：推之前先删掉当前带 dev 标签的版本，**连它的子 manifest 一起删**。
+      # 只删 index 会留下 amd64/arm64/attestation 这 4 个 untagged 版本，每次构建净增 4 条，
+      # 列表越滚越长（2026-12-09 手工清了 28 条才回到干净状态）。
       # 只按「标签里恰好有 dev」筛选，v1.8.x / latest / sha-* 一个都不碰。
-      # 用 -f 判断存在性再删，删完再推，任何时刻列表里最多一个 dev。
       # 整段失败不阻断构建（|| true）：清理是锦上添花，编不出来才是真事故。
       - name: 清理旧的 dev 镜像
         if: github.ref == 'refs/heads/dev' && github.event_name == 'push'
@@ -94,15 +95,44 @@ jobs:
           set -uo pipefail
           owner="$(echo "${GITHUB_REPOSITORY%%/*}" | tr '[:upper:]' '[:lower:]')"
           pkg="$(echo "${GITHUB_REPOSITORY##*/}" | tr '[:upper:]' '[:lower:]')"
+          api="/users/${owner}/packages/container/${pkg}/versions"
           echo "清理 ${owner}/${pkg} 的旧 dev 版本"
-          gh api "/users/${owner}/packages/container/${pkg}/versions" --paginate \
+
+          # 1) 先取旧 :dev 引用的子 manifest。package 是公开的，匿名 pull token 够用。
+          children=""
+          rt="$(curl -fsS "https://ghcr.io/token?scope=repository:${owner}/${pkg}:pull" \
+                 | jq -r '.token // empty' 2>/dev/null || true)"
+          if [ -n "$rt" ]; then
+            children="$(curl -fsS -H "Authorization: Bearer ${rt}" \
+              -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" \
+              "https://ghcr.io/v2/${owner}/${pkg}/manifests/dev" \
+              | jq -r '.manifests[]?.digest' 2>/dev/null || true)"
+          fi
+          [ -n "$children" ] || echo "没取到子 manifest（可能是第一次推 dev），只删 index"
+
+          # 2) 删 index（带 dev 标签的那个版本）
+          gh api "$api" --paginate \
             --jq '.[] | select((.metadata.container.tags // []) | index("dev")) | .id' \
             2>/dev/null | while read -r id; do
               [ -n "$id" ] || continue
-              echo "delete version ${id}"
-              gh api -X DELETE "/users/${owner}/packages/container/${pkg}/versions/${id}" \
-                || echo "删除 ${id} 失败（可能无 packages 权限），跳过"
+              echo "delete index ${id}"
+              gh api -X DELETE "${api}/${id}" || echo "删除 ${id} 失败（可能无 packages 权限），跳过"
             done || echo "列出版本失败，跳过清理"
+
+          # 3) 再按 digest 删掉那些子 manifest。version 的 name 就是 manifest digest，
+          #    正好和 index 里的 digest 对得上。
+          if [ -n "$children" ]; then
+            gh api "$api" --paginate --jq '.[] | "\(.name) \(.id)"' 2>/dev/null \
+              | while read -r digest id; do
+                  [ -n "$id" ] || continue
+                  for c in $children; do
+                    if [ "$c" = "$digest" ]; then
+                      echo "delete child ${id} ($(echo "$digest" | cut -c1-19))"
+                      gh api -X DELETE "${api}/${id}" || echo "删除 ${id} 失败，跳过"
+                    fi
+                  done
+                done || echo "列出版本失败，子 manifest 未清理"
+          fi
 
       # 只有发版才推送，所以这里产出的 tag 只服务发行版：
       #   latest      最新发行版，给日常 pull 用
