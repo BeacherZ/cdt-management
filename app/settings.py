@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 APP_NAME = "cdt-management"
-VERSION = "1.9.0"
+VERSION = "1.8.7"
 
 # 构建渠道：正式版为空字符串，dev 分支的镜像由 CI 传 CDT_CHANNEL=dev。
 # 面板上开发版直接显示 dev —— VERSION 要留给打 tag 时校验，不能改写成 dev，
