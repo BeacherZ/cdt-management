@@ -218,7 +218,14 @@ def main():
         f"state={row['probe']['state']} probe={row['traffic_probe_gb']}",
     )
 
-    # 停用
+    # 停用：先放一条 api 来源的样本当哨兵，验证清理只针对 probe
+    conn = sqlite3.connect(DB)
+    conn.execute(
+        "INSERT INTO traffic_samples(server_id, ts, used, status, source) VALUES(?,?,?,?,?)",
+        (sid, 1, 0.5, "ok", "api"),
+    )
+    conn.commit()
+    conn.close()
     status, _ = call(f"/api/v1/servers/{sid}/probe-token", "DELETE")
     status, data = call("/api/v1/servers")
     row = next(s for s in data["items"] if s["id"] == sid)
@@ -226,6 +233,18 @@ def main():
           row["probe"]["state"] == "disabled" and row["traffic_probe_gb"] is None,
           f"state={row['probe']['state']} probe={row['traffic_probe_gb']}")
     check("未启用时判定值不变", row["traffic_used"] == before_used, f"{before_used} → {row['traffic_used']}")
+    # 停用 = 卸载：面板侧那条「探针账本」也要清，否则曲线尾巴永远挂在最后一根
+    # 探针读数上。api 样本要留着，历史曲线不能因为停用探针就断掉。
+    conn = sqlite3.connect(DB)
+    left_probe = conn.execute(
+        "SELECT COUNT(*) FROM traffic_samples WHERE server_id=? AND source='probe'", (sid,)
+    ).fetchone()[0]
+    left_api = conn.execute(
+        "SELECT COUNT(*) FROM traffic_samples WHERE server_id=? AND source='api'", (sid,)
+    ).fetchone()[0]
+    conn.close()
+    check("停用清掉面板探针账本", left_probe == 0, f"probe 剩余 {left_probe} 条")
+    check("停用保留 API 样本", left_api >= 1, f"api 剩余 {left_api} 条")
 
     # 安装脚本
     status, _ = call(f"/api/v1/servers/{sid}/probe-token", "POST", {})
@@ -243,7 +262,12 @@ def main():
     check("脚本下发", status == 200 and "CDT_TOKEN=" in text and "__CDT_" not in text,
           f"{len(text)} 字节")
     check("脚本支持 Alpine", "openrc" in text and "apk" in text, "")
+    check("脚本按 crond 实现选位置", "/etc/crontabs" in text and "/etc/cron.d/cdt-probe" in text, "")
+    check("脚本记录 vnstat 归属", "own_vnstat" in text, "")
     check("脚本用 sh 不用 bash", text.splitlines()[0].strip() == "#!/bin/sh")
+
+    # 收尾：把令牌删掉，这套自检才能反复跑 —— 否则下次开头的「默认未启用」必挂
+    call(f"/api/v1/servers/{sid}/probe-token", "DELETE")
 
     failed = [n for n, ok, _ in results if not ok]
     print()

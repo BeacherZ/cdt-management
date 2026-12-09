@@ -210,7 +210,14 @@ def parse_report(payload: dict[str, Any]) -> dict[str, Any]:
 
     month = str(payload.get("month") or "").strip()
     ok = payload.get("vnstat_ok")
-    vnstat_ok = True if ok is None else bool(ok)
+    # 只接受真布尔或明确的假值：bool("false") 是 True，会把「vnstat 没就绪」
+    # 当成就绪，读数照收 —— 宁可保守，只认 False/0/false/no/off。
+    if ok is None:
+        vnstat_ok = True
+    elif isinstance(ok, bool):
+        vnstat_ok = ok
+    else:
+        vnstat_ok = str(ok).strip().lower() not in ("", "0", "false", "no", "off")
     return {
         "rx": rx,
         "tx": tx,
@@ -328,11 +335,17 @@ def describe(server: dict[str, Any]) -> dict[str, Any]:
         state = "stale"
     else:
         state = "active"
+    # 脏值不能把整个详情接口打成 500：这列是 REAL，正常只会是数字或 NULL，
+    # 但手工改过库、或旧版本留下的字符串会让 float() 直接抛。
+    raw_probe = server.get("traffic_probe_gb")
+    try:
+        probe_gb = None if raw_probe is None else round(float(raw_probe), 3)
+    except (TypeError, ValueError):
+        probe_gb = None
     return {
         "enabled": enabled,
         "state": state,
         "net_mode": normalize_net_mode(server.get("net_mode")),
-        "probe_gb": None if server.get("traffic_probe_gb") is None
-        else round(float(server["traffic_probe_gb"]), 3),
+        "probe_gb": probe_gb,
         "last_at": last,
     }

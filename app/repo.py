@@ -656,6 +656,13 @@ def clear_probe(server_id: int) -> None:
         "traffic_used = COALESCE(traffic_api_gb, traffic_used) WHERE id=?",
         (server_id,),
     )
+    # 面板侧的探针账本一并清掉：曲线里 source='probe' 的点是探针读出来的，
+    # 卸载之后既不再更新、也不会被 API 校准，留着就是一条永远挂在最后一根
+    # 探针读数上的尾巴。api 样本不动，历史曲线照旧。
+    db.execute(
+        "DELETE FROM traffic_samples WHERE server_id=? AND source='probe'",
+        (server_id,),
+    )
 
 
 def server_by_probe_token(token_hash: str) -> dict[str, Any] | None:

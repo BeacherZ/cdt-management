@@ -955,6 +955,8 @@ def register(app: FastAPI) -> None:
     def remove_server(request: Request, server_id: int, user: str = Depends(require_admin)):  # noqa: ANN202, ARG001
         require_csrf(request)
         repo.delete_server(server_id)
+        # 限速缓存是内存字典，实例删了不 pop 就永远留着（每台几十字节，无界增长）
+        _probe_last_report.pop(server_id, None)
         return {"ok": True}
 
     @app.post("/api/v1/servers/{server_id}/refresh")
@@ -1026,6 +1028,9 @@ def register(app: FastAPI) -> None:
         if repo.get_server(server_id) is None:
             raise HTTPException(status_code=404, detail="实例不存在")
         repo.clear_probe(server_id)
+        # 限速缓存也要清：同一台机器重新启用探针时读数往往和停用前一样，
+        # 不清就会因为「签名没变」被跳过一轮
+        _probe_last_report.pop(server_id, None)
         return {"ok": True}
 
     @app.post("/api/v1/servers/{server_id}/net-mode")
@@ -1098,7 +1103,9 @@ def register(app: FastAPI) -> None:
         「停用探针」。令牌一起清，卸载之后旧令牌立刻失效。
         """
         server = _probe_auth(request)
-        repo.clear_probe(int(server["id"]))
+        sid = int(server["id"])
+        repo.clear_probe(sid)
+        _probe_last_report.pop(sid, None)
         log.info("探针已卸载，面板记录已清除：server=%s", server.get("id"))
         return {"ok": True}
 
