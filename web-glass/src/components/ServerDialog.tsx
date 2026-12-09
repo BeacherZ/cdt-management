@@ -372,7 +372,7 @@ export default function ServerDialog({
       {!editing && (
         <div className="hint probe-tip">
           <Info size={13} aria-hidden />
-          保存后可在实例编辑中启动流量探针
+          保存后可在实例编辑中启用流量探针
         </div>
       )}
 
