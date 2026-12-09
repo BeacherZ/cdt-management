@@ -270,7 +270,7 @@ export function Meter({
   const probeText =
     probe === null || probe === undefined
       ? ''
-      : `（api ${api === null || api === undefined ? '—' : api.toFixed(1)} / vnstat ${probe.toFixed(1)}${probeStale ? ' · 已过期' : ''}）`
+      : `（api ${api === null || api === undefined ? '—' : api.toFixed(2)} / vnstat ${probe.toFixed(2)}${probeStale ? ' · 已过期' : ''}）`
   // 紧凑模式是概览表格那种一百来像素宽的列，括号塞进去只会被截断，
   // 所以那里不画，改成并进悬停提示 —— 细节留给实例卡片。
   const labelTitle =

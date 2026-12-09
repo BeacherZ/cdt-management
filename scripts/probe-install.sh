@@ -213,10 +213,36 @@ case "$INIT" in
 esac
 ok "vnstat 服务已就绪（$VSVC）"
 
-# 刚建好的库是空的，默认要等一个统计周期（5 分钟）才有本月数据，这期间
-# 首次上报只能空手而归。主动催一次让数据立刻出现；催不动也不影响安装，
-# 定时器会在下个周期补上。
-vnstat --update >/dev/null 2>&1 || vnstat -u >/dev/null 2>&1 || true
+# vnstat 2.x 把「落库」交给 vnstatd 守护进程（默认 5 分钟一次），命令行
+# 的 --update / -u 在 2.x 上已经被移除 —— 之前这里写 `vnstat --update || vnstat -u`，
+# 在 2.13 上两个都必然报「不支持」，被 || true 吞掉，等于什么也没做。
+# 所以这里不「催」，只确认守护进程真的活着：它没跑，库会永远停在建库那一刻，
+# 探针就只能一直报修正值，看着有数其实是死的。
+vnstat_daemon_ok() {
+  # 优先看进程名：vnstat 2.x 的守护进程就叫 vnstatd，与 service 名可能不同
+  if command -v pgrep >/dev/null 2>&1; then
+    pgrep -x vnstatd >/dev/null 2>&1 && return 0
+  fi
+  case "$INIT" in
+    systemd) systemctl is-active --quiet "$VSVC" >/dev/null 2>&1 ;;
+    openrc)  rc-service "$VSVC" status >/dev/null 2>&1 ;;
+    *)       return 0 ;;  # 其他 init 判不准，别误报成故障
+  esac
+}
+
+if ! vnstat_daemon_ok; then
+  case "$INIT" in
+    systemd) systemctl restart "$VSVC" >/dev/null 2>&1 || true ;;
+    openrc)  rc-service "$VSVC" restart >/dev/null 2>&1 || true ;;
+    *)       service "$VSVC" restart >/dev/null 2>&1 || true ;;
+  esac
+  sleep 2
+fi
+if vnstat_daemon_ok; then
+  log "vnstatd 正在运行：刚建库还没有样本，最多等 5 分钟就会写出本月读数"
+else
+  warn "vnstatd 没在运行，vnstat 不会累计（先手动 systemctl restart $VSVC 看看）"
+fi
 
 # --------------------------------------------------------------------------
 # 网卡
@@ -607,7 +633,7 @@ if /bin/sh "$LIB_DIR/report.sh"; then RC=0; else RC=$?; fi
 # 以前一律打「✓ 上报成功」，跟上面的「跳过本次上报」自相矛盾。
 case "$RC" in
   0) ok "上报成功" ;;
-  2) warn "vnstat 还没攒到本月数据，本次未上报；定时器会在几分钟内自动补上" ;;
+  2) warn "vnstat 还没攒到本月数据，本次未上报；vnstatd 每 5 分钟落一次库，稍后自动补上" ;;
   3) log "面板刚收过同样的读数，本次跳过（正常）" ;;
   *) warn "首次上报未成功，看日志：journalctl -u $SERVICE -n 30（systemd）/ logread（Alpine）" ;;
 esac
@@ -618,11 +644,32 @@ log "实例：${LABEL:-未知}（${POOL_CN}，配额 ${QUOTA} GB）"
 log "网卡：$IFACE_CSV"
 log "口径：${MODE_LABEL}"
 if command -v vnstat >/dev/null 2>&1; then
+  SHOWN=0
   for iface in $IFACES; do
-    line="$(vnstat -i "$iface" -m 2>/dev/null | tail -3 | head -1 | sed 's/^ *//')"
-    if [ -n "$line" ]; then log "vnstat -m（$iface）：$line"; fi
+    out="$(vnstat -i "$iface" -m 2>&1 || true)"
+    case "$out" in
+      *"No data"*|*"no data"*|*"not enough data"*)
+        # vnstatd 每 5 分钟才落一次库，刚装好的头几分钟必然还是空的。
+        # 直接把 vnstat 那句英文原文打出来只会让人以为装坏了。
+        log "vnstat -m（$iface）：暂无本月数据（vnstatd 每 5 分钟落一次库，装好后最多等 5 分钟）"
+        ;;
+      *)
+        # 只认「2026-12 …」这种月份行。原来用 tail -3 | head -1，vnstat 末尾
+        # 多一行空行或 estimated 行就会把分隔线当成数据打出来。
+        line="$(printf '%s\n' "$out" | awk '
+          /^[[:space:]]*[0-9][0-9][0-9][0-9]-[0-9][0-9]/ { sub(/^[[:space:]]+/, ""); l = $0 }
+          END { if (l != "") print l }
+        ')"
+        if [ -n "$line" ]; then
+          log "vnstat -m（$iface）：$line"
+          SHOWN=1
+        fi
+        ;;
+    esac
   done
-  log "上面这行是 vnstat 自己报的数，和面板上显示的对一下：差三个数量级就是单位算错了"
+  if [ "$SHOWN" -eq 1 ]; then
+    log "上面这行是 vnstat 自己报的数，和面板上显示的对一下：差三个数量级就是单位算错了"
+  fi
 fi
 log "账本：$STATE_FILE"
 echo
