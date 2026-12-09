@@ -13,8 +13,10 @@
 #     sh -s -- --reset            清掉本地账本重新累计
 #     sh -s -- --save-interval 1  把 vnstat 落库间隔调成 N 分钟（默认 1，0 = 不改）
 #     sh -s -- --no-save-interval 不动 vnstat 配置，保持发行版默认的 5 分钟
-#     sh -s -- --uninstall        卸载探针，连同 vnstat 一起卸干净
-#     sh -s -- --keep-vnstat      卸载时保留 vnstat（本机别处在用时加这个）
+#     sh -s -- --uninstall        卸载探针：停定时任务、删本地账本、回面板销号，
+#                                 vnstat 与它的数据库一起卸掉（装探针之前就有 vnstat
+#                                 的机器会自动保留，不动别人在用的监控）
+#     sh -s -- --keep-vnstat      卸载时保留 vnstat，并按备份还原它的配置
 #
 # 设计要点：
 #   * 只做出站请求，不在本机开任何端口，也不需要面板能反向访问到这台机器。
@@ -77,12 +79,24 @@ while [ $# -gt 0 ]; do
     --no-save-interval) SAVE_INTERVAL=0; shift ;;
     --uninstall) DO_UNINSTALL=1; shift ;;
     --keep-vnstat) KEEP_VNSTAT=1; shift ;;
-    -h|--help)   sed -n '2,27p' "$0" 2>/dev/null || true; exit 0 ;;
+    -h|--help)   sed -n '2,29p' "$0" 2>/dev/null || true; exit 0 ;;
     *) die "未知参数：$1（可用：--offset --iface --reset --save-interval --no-save-interval --uninstall --keep-vnstat）" ;;
   esac
 done
 
 [ "$(id -u)" -eq 0 ] || die "请用 root 运行（命令前面有 sudo）"
+
+# CDT 免费额度按北京时间自然月重置，账本也跟着北京时间翻月。
+# Alpine 基础镜像不带 tzdata，TZ=Asia/Shanghai 找不到 zoneinfo 时 musl 会
+# 静默按 UTC 算 —— 月初那 8 小时就会把月份记成上个月，面板校验不过直接丢上报。
+# 退路用 POSIX TZ 串 UTC-8（等价 UTC+8，musl/busybox 都认，不依赖 zoneinfo）。
+month_bj() {
+  if [ -f /usr/share/zoneinfo/Asia/Shanghai ]; then
+    TZ=Asia/Shanghai date +%Y-%m
+  else
+    TZ=UTC-8 date +%Y-%m
+  fi
+}
 
 # --------------------------------------------------------------------------
 # 环境探测
@@ -93,6 +107,11 @@ elif command -v apk >/dev/null 2>&1; then PKG=apk
 elif command -v dnf >/dev/null 2>&1; then PKG=dnf
 elif command -v yum >/dev/null 2>&1; then PKG=yum
 fi
+
+# vnstat 是不是这台机器上本来就有的：卸载时只删探针自己装的那个，
+# 免得把用户另作他用的监控连根拔掉（老版本装的探针没有这条记录，见落盘段）。
+VNSTAT_PREEXIST=0
+if command -v vnstat >/dev/null 2>&1; then VNSTAT_PREEXIST=1; fi
 
 pkg_install() {
   case "$PKG" in
@@ -171,12 +190,29 @@ if [ "$DO_UNINSTALL" -eq 1 ]; then
     esac
   fi
 
-  rm -rf "$STATE_DIR" "$LIB_DIR" /var/lib/cdt-probe
-  ok "本地账本已清空（/var/lib/cdt-probe）"
+  # vnstat 的归属要在删 STATE_DIR 之前读出来
+  OWN_VNSTAT=1
+  if [ -f "$STATE_DIR/own_vnstat" ]; then
+    OWN_VNSTAT="$(cat "$STATE_DIR/own_vnstat" 2>/dev/null || echo 1)"
+  fi
+  case "$OWN_VNSTAT" in 0|1) : ;; *) OWN_VNSTAT=1 ;; esac
 
-  # vnstat 是探针装进来的，卸载就一并带走；本机别处也在用就加 --keep-vnstat
+  rm -rf "$STATE_DIR" "$LIB_DIR" /var/lib/cdt-probe
+  ok "本地探针账本与令牌已清除（$STATE_DIR、/var/lib/cdt-probe）"
+
+  # vnstat 是探针装进来的，卸载就一并带走；本机别处也在用就加 --keep-vnstat。
+  # 安装前机器上就有 vnstat 的（own_vnstat=0）默认保留 —— 那不是我们的东西，
+  # 连库一起删会把别人几个月的监控数据抹掉。
+  KEEP_VN=0
   if [ "$KEEP_VNSTAT" -eq 1 ]; then
+    KEEP_VN=1
     log "按 --keep-vnstat 要求，保留 vnstat"
+  elif [ "$OWN_VNSTAT" -eq 0 ]; then
+    KEEP_VN=1
+    log "vnstat 是安装探针之前就有的，保留（真要删：apt purge vnstat / apk del vnstat）"
+  fi
+
+  if [ "$KEEP_VN" -eq 1 ]; then
     # 安装时把 SaveInterval 调过 1 分钟，保留 vnstat 就把原配置还回去
     if [ -f "$VNCONF_BAK" ] && [ -f "$VNCONF" ]; then
       cat "$VNCONF_BAK" > "$VNCONF" && rm -f "$VNCONF_BAK" \
@@ -199,9 +235,11 @@ if [ "$DO_UNINSTALL" -eq 1 ]; then
     else
       warn "vnstat 卸载失败，请手动执行：apt purge vnstat（或 apk del / dnf remove）"
     fi
+    # 数据目录先停服务再删，否则 vnstatd 可能把文件又写回来
     rm -rf /var/lib/vnstat /var/lib/vnstat5 /var/lib/vnstat6
-    # 我们改配置前留的备份也一起清掉（purge 只删它自己的 /etc/vnstat.conf）
-    rm -f "$VNCONF_BAK"
+    # apk 删包时会保留被改过的 conffile（我们改过 SaveInterval），
+    # /etc/vnstat.conf 和备份得自己删，否则下次重装带着旧配置跑
+    rm -f "$VNCONF" "$VNCONF_BAK"
   fi
   ok "探针已卸载"
   exit 0
@@ -224,7 +262,13 @@ if [ -n "$need" ]; then
   [ -n "$PKG" ] || die "缺少$need，且找不到包管理器，请手动安装"
   log "安装$need…"
   if [ "$PKG" = apt ]; then apt-get update -q >/dev/null 2>&1 || true; fi
-  pkg_install $need || die "安装$need 失败"
+  if [ "$PKG" = apk ]; then apk update >/dev/null 2>&1 || true; fi
+  if ! pkg_install $need; then
+    case "$PKG" in
+      apk) die "安装$need 失败：Alpine 的 vnstat 在 community 仓库，先在 /etc/apk/repositories 里启用 community，再 apk update && 重跑本命令" ;;
+      *)   die "安装$need 失败" ;;
+    esac
+  fi
 fi
 ok "vnstat $(vnstat --version 2>/dev/null | head -1 | awk '{print $2}')"
 
@@ -400,46 +444,64 @@ log "口径：${MODE_LABEL}"
 # --------------------------------------------------------------------------
 # 不放在面板的实例设置里：那里的值会被存下来，下个月还挂着一个上个月的数，
 # 很容易忘。安装时问一次，用一次就够。
-ask_offset() {
-  # curl | sh 时 stdin 是脚本本体，直接 read 会把后面的脚本文本读走，所以优先 /dev/tty；
-  # 把脚本存成文件再 sh 的时候 stdin 就是终端，退回 stdin 也能问。
-  #
-  # 两个坑，都会让整个安装静默中断（后面的落盘、装 timer 全不执行）：
-  #   1. 不能用 `exec 3</dev/tty` 探测：打不开时 dash/ash 直接把脚本退出，
-  #      而且错误已被重定向掉，用户只看到命令「跑完了」。
-  #   2. fd 不能只读打开：`exec 3</dev/tty` 是只读的，随后 printf 写不进去，
-  #      set -e 一样会把脚本带走。所以下面每次读写都用 `<>` 现开现关。
+# curl | sh 时 stdin 是脚本本体，直接 read 会把后面的脚本文本读走，所以优先 /dev/tty；
+# 把脚本存成文件再 sh 的时候 stdin 就是终端，退回 stdin 也能问。
+#
+# 两个坑，都会让整个安装静默中断（后面的落盘、装 timer 全不执行）：
+#   1. 不能用 `exec 3</dev/tty` 探测：打不开时 dash/ash 直接把脚本退出，
+#      而且错误已被重定向掉，用户只看到命令「跑完了」。
+#   2. fd 不能只读打开：`exec 3</dev/tty` 是只读的，随后 printf 写不进去，
+#      set -e 一样会把脚本带走。所以下面每次读写都用 `<>` 现开现关。
+pick_tty() {
   if [ -c /dev/tty ] && ( : <>/dev/tty ) 2>/dev/null; then
     TTY=/dev/tty
   elif [ -t 0 ]; then
     TTY=stdin
   else
+    return 1
+  fi
+}
+
+say() {
+  if [ "$TTY" = stdin ]; then printf '%s\n' "$*"; else printf '%s\n' "$*" >"$TTY"; fi
+}
+
+# 读一行到全局 ans。没有终端时返回 1，调用方按「保持默认」处理。
+ask() {
+  ans=""
+  if [ "$TTY" = stdin ]; then
+    printf '  > '
+    IFS= read -r ans || return 1
+  else
+    printf '  > ' >"$TTY"
+    IFS= read -r ans <"$TTY" || return 1
+  fi
+  return 0
+}
+
+ask_offset() {
+  # $1：已安装时账本里本月的现值，回车即保留；首次安装传空，回车即 0
+  cur="${1:-}"
+  if ! pick_tty; then
     warn "没有可用的交互终端，跳过修正值（要填就重跑并加 --offset 12.5）"
     return 0
   fi
 
-  say() {
-    if [ "$TTY" = stdin ]; then printf '%s\n' "$*"; else printf '%s\n' "$*" >"$TTY"; fi
-  }
-  ask() {
-    if [ "$TTY" = stdin ]; then
-      printf '  > '
-      IFS= read -r ans || ans=""
-    else
-      printf '  > ' >"$TTY"
-      IFS= read -r ans <"$TTY" || ans=""
-    fi
-  }
-
   say ""
-  say "  本机本月已用流量（GB，直接回车 = 0）"
+  if [ -n "$cur" ] && [ "$cur" != "0" ]; then
+    say "  本机本月已用流量（GB，直接回车 = 保留当前值 ${cur}）"
+  else
+    say "  本机本月已用流量（GB，直接回车 = 0）"
+  fi
   say "  vnstat 从这一刻才开始记账，本月之前用掉的它不知道；填进来才不会低估。"
   tries=0
   while [ "$tries" -lt 3 ]; do
-    ans=""
-    ask
+    ask || break
     ans="$(printf '%s' "$ans" | tr -d ' \t\r')"
-    [ -n "$ans" ] || break
+    if [ -z "$ans" ]; then
+      if [ -n "$cur" ]; then OFFSET="$cur"; fi
+      break
+    fi
     case "$ans" in
       *[!0-9.]*) warn "要填数字，单位 GB，例如 12.5"; tries=$((tries + 1)); continue ;;
     esac
@@ -457,19 +519,44 @@ ask_offset() {
   done
 }
 
+# 是否询问：回车/直接跳过一律按「不改」处理，避免重跑安装的人被一串问题拦住
+ask_yes() {
+  if ! pick_tty; then return 1; fi
+  say ""
+  say "  $*"
+  ask || return 1
+  case "$(printf '%s' "$ans" | tr -d ' \t\r')" in
+    y|Y|yes|YES|Yes|是) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# 探针是否已经装过：令牌 + 上报脚本都在，才认为是「装过」
+INSTALLED=0
+if [ -f "$STATE_DIR/token" ] && [ -f "$LIB_DIR/report.sh" ]; then INSTALLED=1; fi
+
 if [ "$OFFSET_SET" -eq 0 ]; then
   KEPT=""
   if [ "$DO_RESET" -eq 0 ] && [ -f "$STATE_FILE" ]; then
-    # 本月已经填过就沿用，重装时不再追问第二遍
-    KEPT="$(jq -r --arg m "$(TZ=Asia/Shanghai date +%Y-%m)" \
+    KEPT="$(jq -r --arg m "$(month_bj)" \
       'if .offset_month==$m and (.offset_gb // 0) > 0 then (.offset_gb | tostring) else "" end' \
       "$STATE_FILE" 2>/dev/null || true)"
   fi
-  if [ -n "$KEPT" ]; then
-    OFFSET="$KEPT"
-    ok "沿用本月已填的修正值：${OFFSET} GB"
+  if [ "$INSTALLED" -eq 1 ]; then
+    # 重跑安装脚本：已经装过，修正值沿用现行账本，只问一句要不要改。
+    # 原来的做法是「本月填过就直接沿用、不追问」，用户想改只能自己记得加 --offset。
+    if [ -n "$KEPT" ]; then
+      ok "探针已安装，本月修正值 ${KEPT} GB"
+    else
+      log "探针已安装，本月还没设修正值"
+    fi
+    if ask_yes "是否修改本月已用流量修正值？（y = 修改，回车 = 保持现状）"; then
+      ask_offset "$KEPT" || true
+    elif [ -n "$KEPT" ]; then
+      OFFSET="$KEPT"
+    fi
   else
-    # 交互失败（终端被抢、写不进去）也只是拿不到修正值，绝不能中断安装
+    # 首次安装：交互失败（终端被抢、写不进去）也只是拿不到修正值，绝不能中断安装
     ask_offset || true
   fi
 fi
@@ -486,13 +573,33 @@ fi
 # --------------------------------------------------------------------------
 # 落盘
 # --------------------------------------------------------------------------
+# Alpine 基础镜像不带 tzdata：不提示的话，月初翻月那 8 小时会被静默按 UTC 算
+if [ ! -f /usr/share/zoneinfo/Asia/Shanghai ]; then
+  log "系统没有 tzdata，月份按 UTC+8 推算（要严格一致可 apk add tzdata）"
+fi
+
+# vnstat 的归属要在写 token 之前定：有 own_vnstat 记录就沿用，
+# 老版本探针没这条记录（但有 token）说明 vnstat 就是它装的 —— 卸载才敢删。
+# 只有「探针是新的、vnstat 又早就在机器上」这一种情况记 0，卸载时保留。
+if [ -f "$STATE_DIR/own_vnstat" ]; then
+  OWN_VNSTAT="$(cat "$STATE_DIR/own_vnstat" 2>/dev/null || echo 1)"
+elif [ -f "$STATE_DIR/token" ]; then
+  OWN_VNSTAT=1
+elif [ "$VNSTAT_PREEXIST" -eq 1 ]; then
+  OWN_VNSTAT=0
+else
+  OWN_VNSTAT=1
+fi
+case "$OWN_VNSTAT" in 0|1) : ;; *) OWN_VNSTAT=1 ;; esac
+
 mkdir -p "$STATE_DIR" "$LIB_DIR" "$(dirname "$STATE_FILE")"
 chmod 700 "$STATE_DIR"
 umask 077
+printf '%s' "$OWN_VNSTAT" > "$STATE_DIR/own_vnstat"
 printf '%s' "$CDT_TOKEN" > "$STATE_DIR/token"
 printf '%s' "$CDT_BASE"  > "$STATE_DIR/base"
 printf '%s' "$IFACE_CSV" > "$STATE_DIR/iface"
-chmod 600 "$STATE_DIR/token" "$STATE_DIR/base" "$STATE_DIR/iface"
+chmod 600 "$STATE_DIR/token" "$STATE_DIR/base" "$STATE_DIR/iface" "$STATE_DIR/own_vnstat"
 ok "令牌已写入 $STATE_DIR/token（0600）"
 
 if [ "$DO_RESET" -eq 1 ]; then
@@ -503,14 +610,14 @@ fi
 if [ ! -f "$STATE_FILE" ]; then
   # CDT 免费额度按北京时间自然月重置，账本也跟着北京时间翻月，
   # 与面板的显示时区无关（面板时区是用户可改的）。
-  MONTH="$(TZ=Asia/Shanghai date +%Y-%m)"
+  MONTH="$(month_bj)"
   jq -n --arg m "$MONTH" --argjson o "$OFFSET" \
     '{month:$m, peak_gb:0, offset_gb:$o, offset_month:$m, peak_at:0}' > "$STATE_FILE"
 elif awk -v o="$OFFSET" 'BEGIN{exit !(o>0)}'; then
   # 账本已存在（重装、或改了 --offset 重跑）：本月修正值要写回去，
   # 否则 report.sh 读到的还是上一次的值。跨月也照写 —— peak 由 report.sh
   # 按月份自己归零，offset 跟 offset_month 走，这里只需要把月份改成当月。
-  MONTH="$(TZ=Asia/Shanghai date +%Y-%m)"
+  MONTH="$(month_bj)"
   tmp_state="$(mktemp)"
   if jq --arg m "$MONTH" --argjson o "$OFFSET" \
       '.offset_gb=$o | .offset_month=$m' "$STATE_FILE" > "$tmp_state" 2>/dev/null; then
@@ -543,8 +650,26 @@ set -eu
 
 STATE_DIR=/etc/cdt-probe
 STATE_FILE=/var/lib/cdt-probe/state.json
+LOCK_DIR=/var/lib/cdt-probe/.lock
 
 read_file() { [ -f "$1" ] && cat "$1" || echo ""; }
+
+# 互斥：systemd 的 oneshot 不会重入，cron 会 —— 一次上报最坏 25 秒 curl，
+# 前一轮还没跑完 crond 又拉一次，两个进程同时读改写账本就互相截断。
+# busybox 的 flock 不一定编译进来，这里统一用 mkdir 做锁，并顺手接管
+# 被 kill -9 留下的死锁（目录里的 pid 已经不在了）。
+mkdir -p "$(dirname "$STATE_FILE")" 2>/dev/null || true
+if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+  HOLDER="$(cat "$LOCK_DIR/pid" 2>/dev/null || echo "")"
+  if [ -n "$HOLDER" ] && kill -0 "$HOLDER" 2>/dev/null; then
+    echo "上一次上报还没结束（pid $HOLDER），跳过本轮" >&2
+    exit 0
+  fi
+  rm -rf "$LOCK_DIR" 2>/dev/null || true
+  mkdir "$LOCK_DIR" 2>/dev/null || exit 0
+fi
+printf '%s' "$$" > "$LOCK_DIR/pid" 2>/dev/null || true
+trap '[ "$(cat "$LOCK_DIR/pid" 2>/dev/null)" = "$$" ] && rm -rf "$LOCK_DIR" 2>/dev/null || true' EXIT INT TERM HUP
 
 BASE="$(read_file "$STATE_DIR/base")"
 TOKEN="$(read_file "$STATE_DIR/token")"
@@ -552,7 +677,16 @@ IFACES="$(read_file "$STATE_DIR/iface" | tr ',' ' ')"
 [ -n "$BASE" ] && [ -n "$TOKEN" ] || { echo "探针未配置（缺 base/token），跳过" >&2; exit 1; }
 [ -n "$(echo "$IFACES" | tr -d ' ')" ] || { echo "没有网卡可统计，跳过" >&2; exit 1; }
 
-MONTH="$(TZ=Asia/Shanghai date +%Y-%m)"
+# 北京时间当月的兜底：Alpine 基础镜像没有 tzdata，TZ=Asia/Shanghai 找不到
+# zoneinfo 时 musl 会静默按 UTC 算，月初 8 小时就记成上个月，服务端校验不过
+# 直接丢上报。UTC-8 是等价的 UTC+8 POSIX TZ 串，不依赖 zoneinfo。
+MONTH="$(
+  if [ -f /usr/share/zoneinfo/Asia/Shanghai ]; then
+    TZ=Asia/Shanghai date +%Y-%m
+  else
+    TZ=UTC-8 date +%Y-%m
+  fi
+)"
 RX=0
 TX=0
 SEEN=0
@@ -643,10 +777,18 @@ if [ "$OK" = "true" ]; then
   # 则会在下月 offset 归零时凭空掉下去。
   NEWBASE="$(printf '%s' "$RESP" | jq -r '.base_gb // 0')"
   NEWPEAK="$(awk -v a="$PEAK" -v b="$NEWBASE" 'BEGIN{print (b>a?b:a)}')"
-  jq -n --arg m "$MONTH" --argjson p "$NEWPEAK" --argjson o "$OFFSET" \
+  # 账本必须原子落盘：直接 `jq ... > $STATE_FILE` 是先截断再写，中途被 kill、
+  # 掉电或磁盘满就留下一个空文件，下次读出来 PEAK/OFFSET 全变 0，修正值被
+  # 静默丢掉（读数从 6.5 掉回 0.2），而且没有任何告警。
+  STATE_TMP="$STATE_FILE.tmp.$$"
+  if jq -n --arg m "$MONTH" --argjson p "$NEWPEAK" --argjson o "$OFFSET" \
     --arg om "$([ "$(awk -v o="$OFFSET" 'BEGIN{print (o>0?1:0)}')" = "1" ] && echo "$MONTH" || echo "")" \
     --argjson t "$(date +%s)" \
-    '{month:$m, peak_gb:$p, offset_gb:$o, offset_month:$om, peak_at:$t}' > "$STATE_FILE"
+    '{month:$m, peak_gb:$p, offset_gb:$o, offset_month:$om, peak_at:$t}' > "$STATE_TMP" 2>/dev/null; then
+    mv -f "$STATE_TMP" "$STATE_FILE"
+  else
+    rm -f "$STATE_TMP"
+  fi
   echo "探针 $(printf '%s' "$RESP" | jq -r '.probe_gb') GB · API $(printf '%s' "$RESP" | jq -r '.api_gb') GB · 判定 $(printf '%s' "$RESP" | jq -r '.used_gb') GB"
   exit 0
 fi
@@ -696,14 +838,18 @@ EOF
     [ "$MIN" -ge 1 ] || MIN=1
     LINE="*/$MIN * * * * /bin/sh $LIB_DIR/report.sh >/dev/null 2>&1 $CRON_TAG"
     cron_remove
-    if [ -d /etc/cron.d ]; then
-      printf 'SHELL=/bin/sh\n%s\n' "$LINE" > /etc/cron.d/cdt-probe
-      chmod 644 /etc/cron.d/cdt-probe
-    else
-      # Alpine / busybox：crond 读 /etc/crontabs/root
+    # 写在哪儿要看 crond 的实现，不是看目录存不存在：
+    # busybox crond（Alpine 默认）只读 /etc/crontabs，完全不看 /etc/cron.d；
+    # 反过来 Debian 系的 cron 只读 /etc/cron.d，没有 /etc/crontabs。
+    # 原来按「/etc/cron.d 存在」判断，Alpine 上只要别的包建过这个目录，
+    # 任务就会写进一个没人读的地方，探针看着装好了却永远不上报。
+    if [ -d /etc/crontabs ] || [ ! -d /etc/cron.d ]; then
       mkdir -p /etc/crontabs
       printf '%s\n' "$LINE" >> /etc/crontabs/root
       chmod 600 /etc/crontabs/root
+    else
+      printf 'SHELL=/bin/sh\n%s\n' "$LINE" > /etc/cron.d/cdt-probe
+      chmod 644 /etc/cron.d/cdt-probe
     fi
     # crond 没跑的话定时任务等于没装，这里顺手拉起来并设成开机自启
     if [ "$INIT" = openrc ]; then
