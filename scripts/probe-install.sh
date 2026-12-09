@@ -11,6 +11,8 @@
 #     sh -s -- --offset 12.5      本月已用量修正（GB）；不填时安装过程会问一次
 #     sh -s -- --iface eth0,eth1  手动指定网卡，默认自动识别
 #     sh -s -- --reset            清掉本地账本重新累计
+#     sh -s -- --save-interval 1  把 vnstat 落库间隔调成 N 分钟（默认 1，0 = 不改）
+#     sh -s -- --no-save-interval 不动 vnstat 配置，保持发行版默认的 5 分钟
 #     sh -s -- --uninstall        卸载探针，连同 vnstat 一起卸干净
 #     sh -s -- --keep-vnstat      卸载时保留 vnstat（本机别处在用时加这个）
 #
@@ -33,6 +35,8 @@ CDT_VERSION="__CDT_VERSION__"
 STATE_DIR=/etc/cdt-probe
 LIB_DIR=/usr/local/lib/cdt-probe
 STATE_FILE=/var/lib/cdt-probe/state.json
+VNCONF=/etc/vnstat.conf
+VNCONF_BAK=/etc/vnstat.conf.cdt-probe.bak
 SERVICE=cdt-probe
 CRON_TAG="# cdt-probe (managed by CDT-Management)"
 
@@ -42,6 +46,9 @@ IFACE_ARG=""
 DO_RESET=0
 DO_UNINSTALL=0
 KEEP_VNSTAT=0
+# 默认把 vnstat 的落库间隔从 5 分钟压到 1 分钟：面板读的是数据库，
+# 不落盘就一直看不到新读数。0 = 不动用户配置。
+SAVE_INTERVAL=1
 
 log()  { printf '  %s\n' "$*"; }
 ok()   { printf '  \033[32m✓\033[0m %s\n' "$*"; }
@@ -55,10 +62,23 @@ while [ $# -gt 0 ]; do
     --iface)     IFACE_ARG="${2:-}"; shift 2 ;;
     --iface=*)   IFACE_ARG="${1#*=}"; shift ;;
     --reset)     DO_RESET=1; shift ;;
+    --save-interval)
+      case "${2:-}" in
+        ''|*[!0-9]*) die "--save-interval 需要一个整数分钟（0 表示不改）" ;;
+      esac
+      [ "$2" -le 60 ] || die "--save-interval 最大 60 分钟"
+      SAVE_INTERVAL="$2"; shift 2 ;;
+    --save-interval=*)
+      case "${1#*=}" in
+        ''|*[!0-9]*) die "--save-interval 需要一个整数分钟（0 表示不改）" ;;
+      esac
+      [ "${1#*=}" -le 60 ] || die "--save-interval 最大 60 分钟"
+      SAVE_INTERVAL="${1#*=}"; shift ;;
+    --no-save-interval) SAVE_INTERVAL=0; shift ;;
     --uninstall) DO_UNINSTALL=1; shift ;;
     --keep-vnstat) KEEP_VNSTAT=1; shift ;;
     -h|--help)   sed -n '2,27p' "$0" 2>/dev/null || true; exit 0 ;;
-    *) die "未知参数：$1（可用：--offset --iface --reset --uninstall --keep-vnstat）" ;;
+    *) die "未知参数：$1（可用：--offset --iface --reset --save-interval --no-save-interval --uninstall --keep-vnstat）" ;;
   esac
 done
 
@@ -157,6 +177,16 @@ if [ "$DO_UNINSTALL" -eq 1 ]; then
   # vnstat 是探针装进来的，卸载就一并带走；本机别处也在用就加 --keep-vnstat
   if [ "$KEEP_VNSTAT" -eq 1 ]; then
     log "按 --keep-vnstat 要求，保留 vnstat"
+    # 安装时把 SaveInterval 调过 1 分钟，保留 vnstat 就把原配置还回去
+    if [ -f "$VNCONF_BAK" ] && [ -f "$VNCONF" ]; then
+      cat "$VNCONF_BAK" > "$VNCONF" && rm -f "$VNCONF_BAK" \
+        && ok "vnstat 配置已还原（SaveInterval 恢复原值）"
+      case "$INIT" in
+        systemd) systemctl restart "$(vnstat_service)" >/dev/null 2>&1 || true ;;
+        openrc)  rc-service "$(vnstat_service)" restart >/dev/null 2>&1 || true ;;
+        *)       service "$(vnstat_service)" restart >/dev/null 2>&1 || true ;;
+      esac
+    fi
   elif command -v vnstat >/dev/null 2>&1; then
     VSVC="$(vnstat_service)"
     case "$INIT" in
@@ -170,6 +200,8 @@ if [ "$DO_UNINSTALL" -eq 1 ]; then
       warn "vnstat 卸载失败，请手动执行：apt purge vnstat（或 apk del / dnf remove）"
     fi
     rm -rf /var/lib/vnstat /var/lib/vnstat5 /var/lib/vnstat6
+    # 我们改配置前留的备份也一起清掉（purge 只删它自己的 /etc/vnstat.conf）
+    rm -f "$VNCONF_BAK"
   fi
   ok "探针已卸载"
   exit 0
@@ -239,10 +271,72 @@ if ! vnstat_daemon_ok; then
   sleep 2
 fi
 if vnstat_daemon_ok; then
-  log "vnstatd 正在运行：vnstat 默认每 5 分钟落一次库（SaveInterval），这段时间内还没有本月数据"
+  log "vnstatd 正在运行"
 else
   warn "vnstatd 没在运行，vnstat 不会累计（先手动 systemctl restart $VSVC 看看）"
 fi
+
+# --------------------------------------------------------------------------
+# 落库间隔（SaveInterval）
+# --------------------------------------------------------------------------
+# 面板读的是 vnstat 的数据库，不是网卡计数器，所以「多久落一次盘」直接等于探针的
+# 滞后。发行版默认 SaveInterval 5（分钟），这里压到 1 分钟，滞后从 ≤5 分钟降到 ≤1 分钟，
+# 代价只是每分钟多写一次几百字节的 SQLite。
+#
+# UpdateInterval 不动：它管的是内存里累加计数器差值，计数器本身是累计值，
+# 改成 5 秒还是 20 秒，月度总量一个字节都不差。
+#
+# 只改这一个键，改之前备份；--keep-vnstat 卸载时按备份还原。
+restart_vnstat() {
+  case "$INIT" in
+    systemd) systemctl restart "$VSVC" >/dev/null 2>&1 ;;
+    openrc)  rc-service "$VSVC" restart >/dev/null 2>&1 ;;
+    *)       service "$VSVC" restart >/dev/null 2>&1 ;;
+  esac
+}
+
+apply_save_interval() {
+  want="$1"
+  if [ ! -f "$VNCONF" ]; then
+    warn "没找到 $VNCONF，跳过 SaveInterval 调整（探针会滞后 5 分钟）"
+    return 0
+  fi
+  cur="$(sed -n 's/^[[:space:]]*SaveInterval[[:space:]][[:space:]]*\([0-9][0-9]*\).*/\1/p' "$VNCONF" | tail -1)"
+  [ -n "$cur" ] || cur=5
+  if [ "$cur" = "$want" ]; then
+    log "SaveInterval 已经是 ${want} 分钟，不用改"
+    return 0
+  fi
+  # 备份只做一次：重复安装时别拿「已经改成 1 的配置」覆盖掉原始配置
+  [ -f "$VNCONF_BAK" ] || cp -a "$VNCONF" "$VNCONF_BAK" 2>/dev/null || true
+  # 注释行（;SaveInterval 5 或 #SaveInterval 5）也算命中：统一换成唯一一行有效配置，
+  # 避免出现两行同名键，vnstat 取哪个完全看运气。
+  if awk -v want="$want" '
+    /^[[:space:]]*[;#]?[[:space:]]*SaveInterval[[:space:]]/ {
+      if (!done) { print "SaveInterval " want; done = 1 }
+      next
+    }
+    { print }
+    END { if (!done) print "SaveInterval " want }
+  ' "$VNCONF" > "$VNCONF.cdt-tmp" 2>/dev/null; then
+    cat "$VNCONF.cdt-tmp" > "$VNCONF"   # 覆盖写回，保留原 inode 与权限
+    rm -f "$VNCONF.cdt-tmp"
+    restart_vnstat || warn "vnstat 重启失败，新间隔要等下次重启才生效"
+    ok "SaveInterval：${cur} → ${want} 分钟（原配置备份在 $VNCONF_BAK）"
+  else
+    rm -f "$VNCONF.cdt-tmp"
+    warn "改写 $VNCONF 失败，SaveInterval 保持 ${cur} 分钟"
+  fi
+}
+
+if [ "$SAVE_INTERVAL" -gt 0 ]; then
+  apply_save_interval "$SAVE_INTERVAL"
+  INTERVAL_TXT="${SAVE_INTERVAL} 分钟"
+else
+  log "按 --no-save-interval 要求，不动 vnstat 配置（落库间隔保持 ${VNCONF##*/} 里的值）"
+  INTERVAL_TXT="5 分钟（默认值，未修改）"
+fi
+log "落库间隔 ${INTERVAL_TXT}：首次上报最多等这么久就有本月读数"
 
 # --------------------------------------------------------------------------
 # 网卡
@@ -633,7 +727,7 @@ if /bin/sh "$LIB_DIR/report.sh"; then RC=0; else RC=$?; fi
 # 以前一律打「✓ 上报成功」，跟上面的「跳过本次上报」自相矛盾。
 case "$RC" in
   0) ok "上报成功" ;;
-  2) warn "vnstat 还没攒到本月数据，本次未上报；vnstat 默认 5 分钟落一次库，稍后自动补上" ;;
+  2) warn "vnstat 还没攒到本月数据，本次未上报；落库间隔 ${INTERVAL_TXT}，稍后自动补上" ;;
   3) log "面板刚收过同样的读数，本次跳过（正常）" ;;
   *) warn "首次上报未成功，看日志：journalctl -u $SERVICE -n 30（systemd）/ logread（Alpine）" ;;
 esac
@@ -649,9 +743,9 @@ if command -v vnstat >/dev/null 2>&1; then
     out="$(vnstat -i "$iface" -m 2>&1 || true)"
     case "$out" in
       *"No data"*|*"no data"*|*"not enough data"*)
-        # vnstatd 默认每 5 分钟才落一次库（SaveInterval），刚装好的头几分钟必然还是空的。
+        # 刚装好还没到第一个落库周期时库是空的（周期见 SaveInterval，安装时已压到 1 分钟）。
         # 直接把 vnstat 那句英文原文打出来只会让人以为装坏了。
-        log "vnstat -m（$iface）：暂无本月数据（vnstat 默认 5 分钟落一次库，装好后最多等 5 分钟）"
+        log "vnstat -m（$iface）：暂无本月数据（落库间隔 ${INTERVAL_TXT}，稍后自动出现）"
         ;;
       *)
         # 只认「2026-12 …」这种月份行。原来用 tail -3 | head -1，vnstat 末尾
