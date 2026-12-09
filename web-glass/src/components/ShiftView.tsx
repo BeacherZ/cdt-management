@@ -105,7 +105,11 @@ export default function ShiftView({
                 <div className="group-head">
                   <Repeat size={16} className="group-icon shift" />
                   <h3>{group.name}</h3>
-                  <Badge tone={groupStateTone(group.state)} pulse={groupStatePulse(group.state)}>
+                  <Badge
+                    tone={groupStateTone(group.state)}
+                    pulse={groupStatePulse(group.state)}
+                    className="badge-shift"
+                  >
                     {group.state_label}
                   </Badge>
                   {/* 倒计时跟在状态胶囊后面：它和「正常排班中」是同一件事的两面，

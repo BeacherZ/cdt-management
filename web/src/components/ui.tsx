@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { Hand, HeartPulse, Repeat, Scale, X } from 'lucide-react'
 import type { OwnerKind } from '../owners'
 import { poolName, poolOf } from '../regions'
@@ -125,16 +125,34 @@ export function Ring({
   percent: number
   size?: number
   stroke?: number
-  tone?: 'accent' | 'amber' | 'red' | 'blue' | 'violet'
+  tone?: 'accent' | 'amber' | 'red' | 'blue' | 'violet' | 'health-good' | 'health-warn' | 'health-bad'
   children?: ReactNode
   title?: string
 }) {
   const safe = Math.max(0, Math.min(100, Number.isFinite(percent) ? percent : 0))
   const radius = (size - stroke) / 2
   const circumference = 2 * Math.PI * radius
+  // 健康度三档（实例环用）：≥80% 绿、≥50% 黄、其余红，与蓝色玻璃主题同一套色值。
+  // 写死的黄红只在两套主题下都成立，绿色一档走 CSS 变量，跟随主题换色。
+  // 变量必须写在 style 上：SVG 展示属性不解析 var()。
+  const healthStops: Record<string, [string, string]> = {
+    'health-good': ['var(--run-1)', 'var(--run-2)'],
+    'health-warn': ['#ffd24a', '#f5b301'],
+    'health-bad': ['#ff8a7a', '#e5484d'],
+  }
+  const gradientId = useId().replace(/:/g, '')
+  const stops = healthStops[tone]
   return (
     <div className={`ring ${tone}`} style={{ width: size, height: size }} title={title}>
       <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true">
+        {stops && (
+          <defs>
+            <linearGradient id={gradientId} x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" style={{ stopColor: stops[0] }} />
+              <stop offset="100%" style={{ stopColor: stops[1] }} />
+            </linearGradient>
+          </defs>
+        )}
         <circle
           className="ring-track"
           cx={size / 2}
@@ -150,6 +168,7 @@ export function Ring({
           r={radius}
           strokeWidth={stroke}
           fill="none"
+          style={stops ? { stroke: `url(#${gradientId})` } : undefined}
           strokeLinecap="round"
           strokeDasharray={circumference}
           strokeDashoffset={circumference * (1 - safe / 100)}

@@ -59,10 +59,16 @@ die()  { printf '  \033[31m✗\033[0m %s\n' "$*" >&2; exit 1; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --offset)    OFFSET="${2:-0}"; OFFSET_SET=1; shift 2 ;;
+    --offset)
+      # 缺值时不能直接 shift 2：dash/ash 会报 shift count out of range，
+      # 被 set -e 带走，屏幕上只有一句 shell 报错，用户不知道该怎么填。
+      [ $# -ge 2 ] || die "--offset 需要一个数字（GB），例如 --offset 12.5"
+      OFFSET="$2"; OFFSET_SET=1; shift 2 ;;
     --offset=*)  OFFSET="${1#*=}"; OFFSET_SET=1; shift ;;
-    --iface)     IFACE_ARG="${2:-}"; shift 2 ;;
-    --iface=*)   IFACE_ARG="${1#*=}"; shift ;;
+    --iface)
+      [ $# -ge 2 ] || die "--iface 需要一个网卡名，例如 --iface eth0"
+      IFACE_ARG="$2"; shift 2 ;;
+    --iface=*)  IFACE_ARG="${1#*=}"; shift ;;
     --reset)     DO_RESET=1; shift ;;
     --save-interval)
       case "${2:-}" in
@@ -489,7 +495,7 @@ ask_offset() {
 
   say ""
   if [ -n "$cur" ] && [ "$cur" != "0" ]; then
-    say "  本机本月已用流量（GB，直接回车 = 保留当前值 ${cur}）"
+    say "  本机本月已用流量（GB，直接回车 = 保留当前值 ${cur}，填 0 = 取消修正值）"
   else
     say "  本机本月已用流量（GB，直接回车 = 0）"
   fi
@@ -613,10 +619,12 @@ if [ ! -f "$STATE_FILE" ]; then
   MONTH="$(month_bj)"
   jq -n --arg m "$MONTH" --argjson o "$OFFSET" \
     '{month:$m, peak_gb:0, offset_gb:$o, offset_month:$m, peak_at:0}' > "$STATE_FILE"
-elif awk -v o="$OFFSET" 'BEGIN{exit !(o>0)}'; then
-  # 账本已存在（重装、或改了 --offset 重跑）：本月修正值要写回去，
-  # 否则 report.sh 读到的还是上一次的值。跨月也照写 —— peak 由 report.sh
-  # 按月份自己归零，offset 跟 offset_month 走，这里只需要把月份改成当月。
+else
+  # 账本已存在（重装、或改了 --offset 重跑）：本月修正值无条件写回。
+  # 条件不能写成「OFFSET > 0」—— 用户想把修正值清掉时填的就是 0，按 >0 判断
+  # 会把旧值留在账本里，report.sh 照旧把上个月的修正值加进读数，等于清不掉。
+  # 跨月也照写 —— peak 由 report.sh 按月份自己归零，offset 跟 offset_month 走，
+  # 这里只需要把月份改成当月。
   MONTH="$(month_bj)"
   tmp_state="$(mktemp)"
   if jq --arg m "$MONTH" --argjson o "$OFFSET" \

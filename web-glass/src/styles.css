@@ -1393,6 +1393,13 @@ input[type='number']::-webkit-inner-spin-button {
   background: var(--pill-dot);
 }
 
+/* 换班组状态胶囊（正常排班中 / 故障转移 …）：圆点同样走主题蓝，
+   和「运行中」胶囊的蓝点同一块色。只改颜色，不加运行中那颗的 3px 柔光环，
+   静态状态不需要任何光晕或动画。 */
+.badge-shift .dot {
+  background: var(--pill-dot);
+}
+
 /* 均衡页状态徽章不再用归属色主题蓝，回落到 .badge.green 那套通用状态色
    （正常态的浅蓝底深墨字），和换班页同一语义的状态用同一个颜色。 */
 

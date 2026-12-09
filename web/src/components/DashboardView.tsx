@@ -74,6 +74,11 @@ export default function DashboardView({
   // 后端一次给最近 20 条，先露 8 条，剩下的点「显示更多事件」再展开
   const [eventCount, setEventCount] = useState(RECENT_EVENT_PAGE)
   const running = overview.servers.filter((server) => server.instance_status === 'Running').length
+  // 实例环按「运行中占比」分健康度三档（越高越健康）：≥80% 绿、≥50% 黄、其余红。
+  // 与蓝色玻璃主题同一套逻辑，两个主题切换时颜色不会一个绿、一个黄。
+  const runningPct = overview.servers.length ? (running / overview.servers.length) * 100 : 0
+  const runningTone: 'health-good' | 'health-warn' | 'health-bad' =
+    runningPct >= 80 ? 'health-good' : runningPct >= 50 ? 'health-warn' : 'health-bad'
   const balanceGroups = overview.balances ?? []
   const activeBalances = balanceGroups.filter((group) => group.enabled)
   const activeShifts = overview.groups.filter((group) => group.enabled).length
@@ -128,10 +133,7 @@ export default function DashboardView({
             <span className="value">{overview.servers.length}</span>
             <span className="sub">{running} 台运行中</span>
           </div>
-          <Ring
-            percent={overview.servers.length ? (running / overview.servers.length) * 100 : 0}
-            tone="accent"
-          />
+          <Ring percent={runningPct} tone={runningTone} />
         </button>
         <button
           type="button"

@@ -1075,7 +1075,7 @@ function AboutPanel({ repo, version, channel }: { repo: string; version: string;
         <div className="about-version-row">
           <span className="about-key">当前版本</span>
           <b>{isDev ? 'dev' : `v${version || '未知'}`}</b>
-          {isDev && <span className="about-latest">开发版 · 基于 {version}</span>}
+          {isDev && <span className="about-latest">开发版</span>}
         </div>
         <div className="about-version-row">
           <span className="about-key">最新版本</span>
