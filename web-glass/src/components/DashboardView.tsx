@@ -325,14 +325,12 @@ export default function DashboardView({
                       </td>
                       <td data-label="流量">
                         <div className="inst-flow">
+                          {/* 概览只看判定值：读数来源（API / vnstat）只在实例管理里看 */}
                           <Meter
                             used={server.traffic_used}
                             quota={server.quota_gb}
                             threshold={server.threshold_gb}
                             region={server.region_id}
-                            api={server.traffic_api_gb}
-                            probe={server.traffic_probe_gb}
-                            probeStale={server.probe?.state === 'stale'}
                             compact
                           />
                         </div>
