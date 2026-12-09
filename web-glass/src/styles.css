@@ -658,6 +658,20 @@ label {
   color: var(--muted-soft);
 }
 
+/* 添加实例弹窗底部那句入口提示：图标 + 加粗，比字段说明再轻一档但要看得到 */
+.probe-tip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  margin-top: -4px;
+}
+
+.probe-tip svg {
+  flex: none;
+}
+
 /* -------------------------------------------------------------- 设置抽屉 */
 
 /* 区块标题里的 lucide 图标垂直对齐 */

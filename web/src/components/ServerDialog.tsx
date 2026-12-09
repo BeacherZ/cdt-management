@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Globe2, KeyRound, MapPin, Server, TriangleAlert } from 'lucide-react'
+import { Globe2, Info, KeyRound, MapPin, Server, TriangleAlert } from 'lucide-react'
 import { post } from '../api'
 import { DEFAULT_REGION, GROUP_ORDER, poolOf, regionsFor } from '../regions'
 import type { Server as ServerType, SiteType, StopMode } from '../types'
@@ -367,6 +367,14 @@ export default function ServerDialog({
       {/* 流量探针是可选高级项，只在编辑已有实例时出现（新建时还没有 id，发不了令牌）。
           默认收起，不启用时这一块对表单没有任何影响。 */}
       {editing && server && <ProbeCard server={server} onChanged={onChanged} />}
+
+      {/* 添加时实例还没有 id，发不了令牌，只提示保存后去哪儿启用 */}
+      {!editing && (
+        <div className="hint probe-tip">
+          <Info size={13} aria-hidden />
+          保存后可在实例编辑中启动流量探针
+        </div>
+      )}
 
       {error && (
         <div className="auth-error">
