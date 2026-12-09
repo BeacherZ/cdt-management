@@ -835,7 +835,8 @@ export default function App() {
             <span className="nav-text">退出</span>
           </button>
           <div className="meta" style={{ paddingLeft: 12, marginTop: 4 }}>
-            <Zap size={10} /> v{overview.version}
+            <Zap size={10} />{' '}
+            {overview.channel === 'dev' ? 'dev' : `v${overview.version}`}
           </div>
         </div>
       </aside>

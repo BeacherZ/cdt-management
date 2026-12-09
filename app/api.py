@@ -781,6 +781,7 @@ def register(app: FastAPI) -> None:
             "initialized": _is_initialized(),
             "brand": settings.BRAND,
             "version": settings.VERSION,
+            "channel": settings.CHANNEL,
             "repo": settings.REPO,
         }
 
@@ -870,6 +871,7 @@ def register(app: FastAPI) -> None:
             "month_days": calendar.monthrange(now.year, now.month)[1],
             "timezone": config.get("timezone"),
             "version": settings.VERSION,
+            "channel": settings.CHANNEL,
             "brand": settings.BRAND,
             "repo": settings.REPO,
             "servers": [
@@ -1430,6 +1432,7 @@ def register(app: FastAPI) -> None:
             "dry_run": settings.DRY_RUN,
             "repo": settings.REPO,
             "version": settings.VERSION,
+            "channel": settings.CHANNEL,
         }
 
     @app.post("/api/v1/settings")

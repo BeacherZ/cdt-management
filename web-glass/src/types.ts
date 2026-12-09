@@ -243,6 +243,8 @@ export type Overview = {
   month_days: number
   timezone: string
   version: string
+  /** 构建渠道：正式版为空串，dev 镜像为 'dev' */
+  channel: string
   brand: string
   repo: string
   servers: Server[]
@@ -330,6 +332,7 @@ export type Settings = {
   dry_run: boolean
   repo?: string
   version?: string
+  channel?: string
 }
 
 export type InitStatus = {

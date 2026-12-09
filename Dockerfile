@@ -21,12 +21,15 @@ FROM python:3.13-slim AS runtime
 ARG VERSION=dev
 ARG COMMIT=unknown
 ARG BUILT_AT=unknown
+# 构建渠道：CI 在 dev 分支传 dev，正式 tag 传空。面板据此显示 dev / v1.8.6
+ARG CHANNEL=""
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     CDT_DATA_DIR=/data \
     CDT_LISTEN_PORT=8080 \
+    CDT_CHANNEL=${CHANNEL} \
     TZ=Asia/Shanghai
 
 WORKDIR /app

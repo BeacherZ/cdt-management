@@ -981,7 +981,7 @@ export default function SettingsView({ settings, onSaved, onDirtyChange }: Props
               </>
             )}
 
-            {tab === 'about' && <AboutPanel repo={form.repo ?? ''} version={form.version ?? ''} />}
+            {tab === 'about' && <AboutPanel repo={form.repo ?? ''} version={form.version ?? ''} channel={form.channel ?? ''} />}
 
             {testResult && (
               <div
@@ -1019,7 +1019,7 @@ export default function SettingsView({ settings, onSaved, onDirtyChange }: Props
   )
 }
 
-function AboutPanel({ repo, version }: { repo: string; version: string }) {
+function AboutPanel({ repo, version, channel }: { repo: string; version: string; channel: string }) {
   const [latest, setLatest] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -1046,7 +1046,9 @@ function AboutPanel({ repo, version }: { repo: string; version: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [repo])
 
-  const newer = Boolean(latest) && latest.replace(/^v/, '') !== version
+  // dev 镜像不参与「有没有新版本」的比较：它的版本号本来就不对应任何发行版
+  const isDev = channel === 'dev'
+  const newer = !isDev && Boolean(latest) && latest.replace(/^v/, '') !== version
   const repoUrl = repo ? `https://github.com/${repo}` : ''
   const latestText = latest ? latest.replace(/^v/, 'v') : ''
 
@@ -1072,7 +1074,8 @@ function AboutPanel({ repo, version }: { repo: string; version: string }) {
       <div className="about-versions">
         <div className="about-version-row">
           <span className="about-key">当前版本</span>
-          <b>v{version || '未知'}</b>
+          <b>{isDev ? 'dev' : `v${version || '未知'}`}</b>
+          {isDev && <span className="about-latest">开发版 · 基于 {version}</span>}
         </div>
         <div className="about-version-row">
           <span className="about-key">最新版本</span>

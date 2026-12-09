@@ -142,6 +142,7 @@ jobs:
             VERSION=${{ steps.stamp.outputs.ver }}
             COMMIT=${{ steps.stamp.outputs.sha }}
             BUILT_AT=${{ steps.stamp.outputs.date }}
+            CHANNEL=${{ github.ref == 'refs/heads/dev' && 'dev' || '' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 

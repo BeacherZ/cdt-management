@@ -8,6 +8,11 @@ from pathlib import Path
 APP_NAME = "cdt-management"
 VERSION = "1.9.0"
 
+# 构建渠道：正式版为空字符串，dev 分支的镜像由 CI 传 CDT_CHANNEL=dev。
+# 面板上开发版直接显示 dev —— VERSION 要留给打 tag 时校验，不能改写成 dev，
+# 否则 dev 分支上的版本号会跟着发布流程一起乱。
+CHANNEL = os.environ.get("CDT_CHANNEL", "").strip().lower()
+
 DATA_DIR = Path(os.environ.get("CDT_DATA_DIR", "./data")).resolve()
 DB_PATH = DATA_DIR / "cdt-management.db"
 MASTER_KEY_PATH = DATA_DIR / "master.key"
