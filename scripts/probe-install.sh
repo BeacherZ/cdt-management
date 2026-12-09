@@ -11,7 +11,8 @@
 #     sh -s -- --offset 12.5      本月已用量修正（GB）；不填时安装过程会问一次
 #     sh -s -- --iface eth0,eth1  手动指定网卡，默认自动识别
 #     sh -s -- --reset            清掉本地账本重新累计
-#     sh -s -- --uninstall        卸载探针（不卸载 vnstat）
+#     sh -s -- --uninstall        卸载探针，连同 vnstat 一起卸干净
+#     sh -s -- --keep-vnstat      卸载时保留 vnstat（本机别处在用时加这个）
 #
 # 设计要点：
 #   * 只做出站请求，不在本机开任何端口，也不需要面板能反向访问到这台机器。
@@ -40,6 +41,7 @@ OFFSET_SET=0
 IFACE_ARG=""
 DO_RESET=0
 DO_UNINSTALL=0
+KEEP_VNSTAT=0
 
 log()  { printf '  %s\n' "$*"; }
 ok()   { printf '  \033[32m✓\033[0m %s\n' "$*"; }
@@ -54,8 +56,9 @@ while [ $# -gt 0 ]; do
     --iface=*)   IFACE_ARG="${1#*=}"; shift ;;
     --reset)     DO_RESET=1; shift ;;
     --uninstall) DO_UNINSTALL=1; shift ;;
-    -h|--help)   sed -n '2,26p' "$0" 2>/dev/null || true; exit 0 ;;
-    *) die "未知参数：$1（可用：--offset --iface --reset --uninstall）" ;;
+    --keep-vnstat) KEEP_VNSTAT=1; shift ;;
+    -h|--help)   sed -n '2,27p' "$0" 2>/dev/null || true; exit 0 ;;
+    *) die "未知参数：$1（可用：--offset --iface --reset --uninstall --keep-vnstat）" ;;
   esac
 done
 
@@ -77,6 +80,17 @@ pkg_install() {
     apk) apk add --no-cache "$@" >/dev/null 2>&1 ;;
     dnf) dnf install -y -q "$@" >/dev/null 2>&1 ;;
     yum) yum install -y -q "$@" >/dev/null 2>&1 ;;
+    *) return 1 ;;
+  esac
+}
+
+# 卸载用：apt 走 purge，连 /etc/vnstat.conf 一起清掉，不留残渣
+pkg_remove() {
+  case "$PKG" in
+    apt) DEBIAN_FRONTEND=noninteractive apt-get purge -y -q "$@" >/dev/null 2>&1 ;;
+    apk) apk del "$@" >/dev/null 2>&1 ;;
+    dnf) dnf remove -y -q "$@" >/dev/null 2>&1 ;;
+    yum) yum remove -y -q "$@" >/dev/null 2>&1 ;;
     *) return 1 ;;
   esac
 }
@@ -126,7 +140,25 @@ if [ "$DO_UNINSTALL" -eq 1 ]; then
       ;;
   esac
   rm -rf "$STATE_DIR" "$LIB_DIR" /var/lib/cdt-probe
-  ok "探针已卸载（vnstat 本身保留，不需要可以自己卸载）"
+
+  # vnstat 是探针装进来的，卸载就一并带走；本机别处也在用就加 --keep-vnstat
+  if [ "$KEEP_VNSTAT" -eq 1 ]; then
+    log "按 --keep-vnstat 要求，保留 vnstat"
+  elif command -v vnstat >/dev/null 2>&1; then
+    VSVC="$(vnstat_service)"
+    case "$INIT" in
+      systemd) systemctl disable --now "$VSVC" >/dev/null 2>&1 || true ;;
+      openrc)  rc-service "$VSVC" stop >/dev/null 2>&1 || true ;;
+      *)       service "$VSVC" stop >/dev/null 2>&1 || true ;;
+    esac
+    if [ -n "$PKG" ] && pkg_remove vnstat; then
+      ok "vnstat 已卸载"
+    else
+      warn "vnstat 卸载失败，请手动执行：apt purge vnstat（或 apk del / dnf remove）"
+    fi
+    rm -rf /var/lib/vnstat /var/lib/vnstat5 /var/lib/vnstat6
+  fi
+  ok "探针已卸载"
   log "别忘了回面板把这条实例的探针停用，否则那边还会显示「等待上报」"
   exit 0
 fi
