@@ -232,20 +232,43 @@ log "口径：${MODE_LABEL}"
 # 不放在面板的实例设置里：那里的值会被存下来，下个月还挂着一个上个月的数，
 # 很容易忘。安装时问一次，用一次就够。
 ask_offset() {
-  # curl | sh 时 stdin 是脚本本体，直接 read 会把后面的脚本文本读走。
-  # 所以只从 /dev/tty 读；没有终端（CI、非交互 ssh）就安静跳过。
-  if [ ! -c /dev/tty ] || ! exec 3</dev/tty 2>/dev/null; then
-    log "没有交互终端，跳过修正值（需要时加 --offset 12.5 重跑）"
+  # curl | sh 时 stdin 是脚本本体，直接 read 会把后面的脚本文本读走，所以优先 /dev/tty；
+  # 把脚本存成文件再 sh 的时候 stdin 就是终端，退回 stdin 也能问。
+  #
+  # 两个坑，都会让整个安装静默中断（后面的落盘、装 timer 全不执行）：
+  #   1. 不能用 `exec 3</dev/tty` 探测：打不开时 dash/ash 直接把脚本退出，
+  #      而且错误已被重定向掉，用户只看到命令「跑完了」。
+  #   2. fd 不能只读打开：`exec 3</dev/tty` 是只读的，随后 printf 写不进去，
+  #      set -e 一样会把脚本带走。所以下面每次读写都用 `<>` 现开现关。
+  if [ -c /dev/tty ] && ( : <>/dev/tty ) 2>/dev/null; then
+    TTY=/dev/tty
+  elif [ -t 0 ]; then
+    TTY=stdin
+  else
+    warn "没有可用的交互终端，跳过修正值（要填就重跑并加 --offset 12.5）"
     return 0
   fi
-  printf '\n' >&3
-  printf '  本机本月已用流量（GB，直接回车 = 0）\n' >&3
-  printf '  vnstat 从这一刻才开始记账，本月之前用掉的它不知道；填进来才不会低估。\n' >&3
+
+  say() {
+    if [ "$TTY" = stdin ]; then printf '%s\n' "$*"; else printf '%s\n' "$*" >"$TTY"; fi
+  }
+  ask() {
+    if [ "$TTY" = stdin ]; then
+      printf '  > '
+      IFS= read -r ans || ans=""
+    else
+      printf '  > ' >"$TTY"
+      IFS= read -r ans <"$TTY" || ans=""
+    fi
+  }
+
+  say ""
+  say "  本机本月已用流量（GB，直接回车 = 0）"
+  say "  vnstat 从这一刻才开始记账，本月之前用掉的它不知道；填进来才不会低估。"
   tries=0
   while [ "$tries" -lt 3 ]; do
-    printf '  > ' >&3
     ans=""
-    IFS= read -r ans <&3 || ans=""
+    ask
     ans="$(printf '%s' "$ans" | tr -d ' \t\r')"
     [ -n "$ans" ] || break
     case "$ans" in
@@ -263,7 +286,6 @@ ask_offset() {
     OFFSET="$ans"
     break
   done
-  exec 3<&-
 }
 
 if [ "$OFFSET_SET" -eq 0 ]; then
@@ -278,7 +300,8 @@ if [ "$OFFSET_SET" -eq 0 ]; then
     OFFSET="$KEPT"
     ok "沿用本月已填的修正值：${OFFSET} GB"
   else
-    ask_offset
+    # 交互失败（终端被抢、写不进去）也只是拿不到修正值，绝不能中断安装
+    ask_offset || true
   fi
 fi
 
