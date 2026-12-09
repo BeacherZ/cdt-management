@@ -139,7 +139,20 @@ if [ "$DO_UNINSTALL" -eq 1 ]; then
       cron_remove
       ;;
   esac
+  # 先回面板销号：脚本手里还有令牌，顺手清掉面板那边的读数与令牌，
+  # 省得人再回去点一次「停用探针」；连不上就提示手动处理，不中断卸载。
+  if [ -f "$STATE_DIR/token" ] && [ -f "$STATE_DIR/base" ]; then
+    UCODE="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 -X POST \
+      -H "Authorization: Bearer $(cat "$STATE_DIR/token")" \
+      "$(cat "$STATE_DIR/base")/api/v1/probe/uninstall" 2>/dev/null)" || UCODE=000
+    case "$UCODE" in
+      200) ok "面板记录已清除（令牌同时失效）" ;;
+      *)   warn "面板记录没清掉（HTTP $UCODE），请回面板点「停用探针」" ;;
+    esac
+  fi
+
   rm -rf "$STATE_DIR" "$LIB_DIR" /var/lib/cdt-probe
+  ok "本地账本已清空（/var/lib/cdt-probe）"
 
   # vnstat 是探针装进来的，卸载就一并带走；本机别处也在用就加 --keep-vnstat
   if [ "$KEEP_VNSTAT" -eq 1 ]; then
@@ -159,7 +172,6 @@ if [ "$DO_UNINSTALL" -eq 1 ]; then
     rm -rf /var/lib/vnstat /var/lib/vnstat5 /var/lib/vnstat6
   fi
   ok "探针已卸载"
-  log "别忘了回面板把这条实例的探针停用，否则那边还会显示「等待上报」"
   exit 0
 fi
 

@@ -1090,6 +1090,18 @@ def register(app: FastAPI) -> None:
             result["throttled"] = True
         return result
 
+    @app.post("/api/v1/probe/uninstall")
+    def probe_uninstall(request: Request):  # noqa: ANN202
+        """卸载脚本回调：清掉这台实例的令牌、读数与时间戳。
+
+        脚本在自己那台机器上删账本时顺手调一次，面板这边就不用再让人回来点
+        「停用探针」。令牌一起清，卸载之后旧令牌立刻失效。
+        """
+        server = _probe_auth(request)
+        repo.clear_probe(int(server["id"]))
+        log.info("探针已卸载，面板记录已清除：server=%s", server.get("id"))
+        return {"ok": True}
+
     @app.get("/api/v1/probe/install.sh")
     def probe_install_script(request: Request):  # noqa: ANN202
         """下发一键脚本，令牌与面板地址在服务端就地注入。
