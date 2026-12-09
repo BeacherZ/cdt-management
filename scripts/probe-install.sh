@@ -213,6 +213,11 @@ case "$INIT" in
 esac
 ok "vnstat 服务已就绪（$VSVC）"
 
+# 刚建好的库是空的，默认要等一个统计周期（5 分钟）才有本月数据，这期间
+# 首次上报只能空手而归。主动催一次让数据立刻出现；催不动也不影响安装，
+# 定时器会在下个周期补上。
+vnstat --update >/dev/null 2>&1 || vnstat -u >/dev/null 2>&1 || true
+
 # --------------------------------------------------------------------------
 # 网卡
 # --------------------------------------------------------------------------
@@ -453,14 +458,8 @@ for iface in $IFACES; do
   SEEN=$((SEEN + 1))
 done
 
-if [ "$SEEN" -eq 0 ]; then
-  # vnstat 还没攒够第一个统计周期，或者服务没在跑。报上去会污染读数，
-  # 直接跳过：面板那边 5 分钟没更新就自动回退纯 API，不会误停。
-  echo "vnstat 暂时没有本月数据，跳过本次上报" >&2
-  exit 0
-fi
-
-# 账本：同月才沿用，跨月自动归零
+# 账本：同月才沿用，跨月自动归零。要在下面判断「有没有数据」之前读出来 ——
+# 刚装好那会儿 vnstat 还是空的，能不能先按修正值报一次，取决于本月报过没有。
 if [ -f "$STATE_FILE" ]; then
   PEAK="$(jq -r --arg m "$MONTH" 'if .month==$m then (.peak_gb // 0) else 0 end' "$STATE_FILE" 2>/dev/null || echo 0)"
   OFFSET="$(jq -r --arg m "$MONTH" 'if .offset_month==$m then (.offset_gb // 0) else 0 end' "$STATE_FILE" 2>/dev/null || echo 0)"
@@ -470,6 +469,21 @@ else
 fi
 [ -n "$PEAK" ] || PEAK=0
 [ -n "$OFFSET" ] || OFFSET=0
+
+if [ "$SEEN" -eq 0 ]; then
+  # vnstat 还没攒够第一个统计周期（刚装好最多等一个 5 分钟周期）。分两种情况：
+  # 1. 本月还没成功上报过、且有修正值 —— 修正值本身就是一份有效读数
+  #    （vnstat 累计 0，本月已用 = 修正值），先报上去，面板立刻能看到探针活着，
+  #    不用干等 5 分钟；
+  # 2. 之前已经报过 —— 没数据只能是 vnstat 挂了或库被清，这时候报修正值等于
+  #    谎报「用量没涨」，直接跳过，5 分钟后面板自动回退纯 API。
+  if [ "$PEAK" = "0" ] && awk -v o="$OFFSET" 'BEGIN{exit !(o>0)}'; then
+    echo "vnstat 还没攒到本月数据，先按修正值 ${OFFSET} GB 上报（累计从 0 起算）" >&2
+  else
+    echo "vnstat 暂时没有本月数据，跳过本次上报" >&2
+    exit 2
+  fi
+fi
 
 BODY="$(jq -n \
   --arg iface "$(echo $IFACES | tr ' ' ',')" \
@@ -495,6 +509,13 @@ if [ "$CODE" != "200" ]; then
   exit 1
 fi
 
+# 限速要在「成功」之前判：面板回的是 ok=true + throttled=true，读数是真的
+# 但没写库。单列一个退出码，调用方就不会把「跳过」打成「成功」。
+if [ "$(printf '%s' "$RESP" | jq -r '.throttled // false')" = "true" ]; then
+  echo "距上次上报太近，本次跳过（读数未变，不是失败）" >&2
+  exit 3
+fi
+
 OK="$(printf '%s' "$RESP" | jq -r '.ok // false' 2>/dev/null || echo false)"
 if [ "$OK" = "true" ]; then
   # 账本记的是**不含修正值**的那份（base_gb）：服务端已经把单位折算和计费口径
@@ -510,10 +531,6 @@ if [ "$OK" = "true" ]; then
   exit 0
 fi
 
-if [ "$(printf '%s' "$RESP" | jq -r '.throttled // false')" = "true" ]; then
-  echo "距上次上报太近，已跳过" >&2
-  exit 0
-fi
 echo "面板未接受本次上报：$(printf '%s' "$RESP" | jq -r '.reason // "未知"')" >&2
 exit 1
 SH
@@ -584,11 +601,16 @@ esac
 # --------------------------------------------------------------------------
 echo
 log "首次上报…"
-if /bin/sh "$LIB_DIR/report.sh"; then
-  ok "上报成功"
-else
-  warn "首次上报未成功，看日志：journalctl -u $SERVICE -n 30（systemd）/ logread（Alpine）"
-fi
+RC=0
+if /bin/sh "$LIB_DIR/report.sh"; then RC=0; else RC=$?; fi
+# 三种「没报成」要分开说：攒数据中、被面板限速、真失败。
+# 以前一律打「✓ 上报成功」，跟上面的「跳过本次上报」自相矛盾。
+case "$RC" in
+  0) ok "上报成功" ;;
+  2) warn "vnstat 还没攒到本月数据，本次未上报；定时器会在几分钟内自动补上" ;;
+  3) log "面板刚收过同样的读数，本次跳过（正常）" ;;
+  *) warn "首次上报未成功，看日志：journalctl -u $SERVICE -n 30（systemd）/ logread（Alpine）" ;;
+esac
 
 echo
 echo "  ── 当前状态 ──"
