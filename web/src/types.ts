@@ -2,6 +2,8 @@ export type SiteType = 'china' | 'international'
 
 /** 停机模式：节省停机（不计规格费）/ 普通停机（照常收规格费） */
 export type StopMode = 'StopCharging' | 'Stop'
+/** 公网计费口径：弹性公网 IP 只计出方向，共享带宽计出入取大。只影响探针折算 */
+export type NetMode = 'eip' | 'shared_bw'
 
 /** 服务器被哪个自动化流程托管；null 表示闲散机器，可随时手动开关机 */
 export type Managed = {
@@ -75,6 +77,18 @@ export type Server = {
   remark: string
   traffic_used: number | null
   traffic_percent: number | null
+  /** 最近一次阿里云 CDT 接口读到的池合计（GB）。探针未启用时为 null */
+  traffic_api_gb?: number | null
+  /** 最近一次 vnstat 上报折算出的单机用量（GB）。探针未启用时为 null */
+  traffic_probe_gb?: number | null
+  /** 流量探针状态；disabled 表示这台没启用，卡片不显示第二行 */
+  probe?: {
+    enabled: boolean
+    state: 'disabled' | 'pending' | 'stale' | 'active'
+    net_mode: NetMode
+    probe_gb: number | null
+    last_at: number
+  }
   instance_status: string
   /** 实例设置里选的停机模式：StopCharging 节省停机 / Stop 普通停机 */
   stop_mode: StopMode
@@ -256,6 +270,8 @@ export type Settings = {
   theme: ThemeMode
   skin: SkinMode
   timezone: string
+  /** 面板对外的根地址，给流量探针拼一键命令用；留空按当前访问地址自动判断 */
+  public_url: string
   traffic_threshold_pct: string
   reconcile_interval: string
   reconcile_offset: string

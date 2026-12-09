@@ -270,7 +270,10 @@ CREATE TABLE IF NOT EXISTS traffic_samples (
     server_id  INTEGER NOT NULL,
     ts         INTEGER NOT NULL DEFAULT 0,
     used       REAL    NOT NULL DEFAULT 0,
-    status     TEXT    NOT NULL DEFAULT ''
+    status     TEXT    NOT NULL DEFAULT '',
+    -- 这条读数来自哪：api（阿里云 CDT 池值）/ probe（vnstat 探针）。
+    -- 两者口径不同（池合计 vs 单机），画在同一根线上会出现假断崖，图里要分开画。
+    source     TEXT    NOT NULL DEFAULT 'api'
 );
 CREATE INDEX IF NOT EXISTS idx_samples_server_ts ON traffic_samples(server_id, ts DESC);
 """
@@ -288,6 +291,10 @@ DEFAULTS: dict[str, str] = {
     # 大量保活脚本默认都在第 0 秒打阿里云接口，错开几秒能少挤一点；
     # 默认 0，与加上这个设置项之前的行为完全一致。
     "reconcile_offset": "0",
+    # 面板对外的根地址（如 https://cdt.example.com 或 https://example.com/cdt）。
+    # 流量探针的一键命令和上报地址都按它拼。留空时按反代传来的 Host 兜底，
+    # 但反代挂在子路径上时必须在设置里填，否则拼出来的地址会少一段前缀。
+    "public_url": "",
     # 费用/余额查询：需要 RAM 具备 BSS 只读权限，缺权限时关掉即可不显示
     "billing_enabled": "1",
     "billing_interval": "600",
@@ -371,6 +378,13 @@ def _migrate(conn: sqlite3.Connection) -> None:
             "billing_error": "TEXT NOT NULL DEFAULT ''",
             "sort_order": "INTEGER NOT NULL DEFAULT 0",
             "stop_mode": "TEXT NOT NULL DEFAULT 'StopCharging'",
+            # 流量探针（vnstat）。全部默认中性值：不生成令牌就等于没启用，
+            # 老库升级上来行为与升级前逐字节一致。
+            "net_mode": "TEXT NOT NULL DEFAULT 'eip'",
+            "probe_token_hash": "TEXT NOT NULL DEFAULT ''",
+            "probe_last_at": "INTEGER NOT NULL DEFAULT 0",
+            "traffic_api_gb": "REAL",
+            "traffic_probe_gb": "REAL",
         },
         "shift_members": {
             "slot_name": "TEXT NOT NULL DEFAULT ''",
@@ -414,6 +428,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
         "flags": {
             "value": "INTEGER NOT NULL DEFAULT 0",
         },
+        "traffic_samples": {
+            "source": "TEXT NOT NULL DEFAULT 'api'",
+        },
     }
     for table, columns in additions.items():
         existing = _columns(conn, table)
@@ -424,6 +441,13 @@ def _migrate(conn: sqlite3.Connection) -> None:
     # 老库上 idx_dns_target 是「一个目标只能占一条记录」的 UNIQUE 索引，
     # 现在一个目标可以挂多条域名，必须把它拆掉，否则第二条绑不上。
     conn.execute("DROP INDEX IF EXISTS idx_dns_target")
+
+    # 探针上报要按令牌反查实例：不建索引就是全表扫，虽然实例数不多，
+    # 但这是每 5 分钟一次、每台一次的高频路径，顺手加上。
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_servers_probe_token "
+        "ON servers(probe_token_hash)"
+    )
 
     # 老库里还在转的事件没有 pending_ts（新列默认 0）：补成创建时刻，等价于
     # 升级前的行为（超时按 ts 算），不会因为升级把在跑的事件一次性判超时。

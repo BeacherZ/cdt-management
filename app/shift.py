@@ -14,7 +14,7 @@ import threading
 import time
 from typing import Any
 
-from . import aliyun, db as dbmod, ddns, dns, messages, notify, repo, settings
+from . import aliyun, db as dbmod, ddns, dns, messages, notify, probe, repo, settings
 
 log = logging.getLogger("cdt-management.engine")
 
@@ -4015,18 +4015,28 @@ def _refresh(server: dict[str, Any], with_traffic: bool = True) -> None:
     GB 级的慢数据，差一两分钟不影响超限判断，而 CDT 是账号级接口、一台一次，
     跟着一起提速纯属白烧。此时 traffic=None，连 traffic_checked_at 都不动，
     「上次查流量是什么时候」不会被加速轮刷成现在。
+
+    探针（vnstat）只在启用过的实例上存在：`probe.current()` 对没生成令牌、
+    读数过期、从没上报过的机器一律返回 None，这时 `merge()` 原样返回 API 值，
+    与没有这个功能时完全一致。
     """
+    probe_gb = probe.current(server) if with_traffic else None
     if with_traffic:
         real_traffic = aliyun.get_traffic_gb(server)
         empty_reading = real_traffic is None
-        traffic = _resolve_empty_traffic(server) if empty_reading else float(real_traffic)
+        api_traffic = _resolve_empty_traffic(server) if empty_reading else float(real_traffic)
     else:
         empty_reading = False
-        traffic = None
+        api_traffic = None
+    # 取大：探针只能让保护更早，不能更晚。API 空读数已经由上面收敛成
+    # 「沿用旧值」或「月初 0」，这里不再区分来源。
+    traffic = probe.merge(api_traffic, probe_gb)
     info = aliyun.get_instance(server)
     repo.update_server_runtime(
         int(server["id"]),
         traffic=traffic,
+        traffic_api=api_traffic,
+        traffic_probe=probe_gb,
         status=info.status,
         stopped_mode=info.stopped_mode,
         public_ip=info.public_ip,
@@ -4034,7 +4044,14 @@ def _refresh(server: dict[str, Any], with_traffic: bool = True) -> None:
     )
     # 空读数不落样本：曲线里插一个假 0 会让人以为流量掉了，实际只是没读上来。
     if with_traffic and not empty_reading:
-        repo.add_sample(int(server["id"]), traffic, info.status)
+        # 判定值来自哪一侧，图上要能区分：API 是池合计、探针是单机，
+        # 两条线画在一起会出现「100 → 120 → 120」这种假断崖。
+        source = (
+            "probe"
+            if probe_gb is not None and (api_traffic is None or probe_gb > api_traffic)
+            else "api"
+        )
+        repo.add_sample(int(server["id"]), traffic, info.status, source=source)
     if (
         with_traffic
         and repo.get_flag(f"traffic_empty:{int(server['id'])}")
@@ -4043,6 +4060,10 @@ def _refresh(server: dict[str, Any], with_traffic: bool = True) -> None:
         repo.clear_flag(f"traffic_empty:{int(server['id'])}")
     if traffic is not None:
         server["traffic_used"] = traffic
+    if with_traffic:
+        # 内存里的副本也同步，省得同一轮里后面几处读到的还是上一轮的旧值。
+        server["traffic_api_gb"] = api_traffic
+        server["traffic_probe_gb"] = probe_gb
     server["instance_status"] = info.status
     server["stopped_mode"] = info.stopped_mode
     server["public_ip"] = info.public_ip

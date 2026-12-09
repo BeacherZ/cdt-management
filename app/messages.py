@@ -209,11 +209,32 @@ def _threshold_text(server: dict[str, Any]) -> str:
     return f"{value:.2f}".rstrip("0").rstrip(".")
 
 
+def _probe_suffix(server: dict[str, Any]) -> str:
+    """判定值被 vnstat 探针抬高时，在阈值后面补一句「含探针」。
+
+    面板写 188.4 GB、阿里云控制台写 175.2 GB，不说明来源会被当成读数出错。
+    只有探针真的把判定值抬上去了才写：探针偏低时判定值等于 API 值，
+    这时候报告和没有探针时一字不差。
+    """
+    try:
+        probe_gb = server.get("traffic_probe_gb")
+        if probe_gb is None:
+            return ""
+        api_gb = server.get("traffic_api_gb")
+        if api_gb is not None and float(probe_gb) <= float(api_gb) + 1e-9:
+            return ""
+    except (TypeError, ValueError):
+        return ""
+    return " · 含探针"
+
+
 def _used_line(server: dict[str, Any]) -> str:
     """「已用」行带上这台机器自己的阈值，一眼能看出超了多少。"""
     line = f"┃ 📈 已用：{_used(server):.2f} GB"
     threshold = _threshold_text(server)
-    return f"{line}（阈值 {threshold} GB）" if threshold else line
+    if not threshold:
+        return line
+    return f"{line}（阈值 {threshold} GB{_probe_suffix(server)}）"
 
 
 def traffic_line(server: dict[str, Any]) -> str:

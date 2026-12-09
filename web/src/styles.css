@@ -1400,6 +1400,34 @@ input[type='number']::-webkit-inner-spin-button {
   white-space: nowrap;
 }
 
+/* 探针读数跟在判定值后面的括号里，不另起一行 —— 卡片高度和没有探针时
+   完全一样，也不会出现「两行数字」的观感。它是注解，比主值小一档、
+   压暗一档，不和「已用 188.4 GB」抢注意力。 */
+.meter-probe {
+  margin-left: 2px;
+  font-size: 10.5px;
+  color: var(--muted-soft);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* 过期：数字还在，但已经不参与判定了，压暗一档提示它只是参考 */
+.meter-probe.is-stale {
+  opacity: 0.72;
+}
+
+/* 主值这一段是唯一可以伸缩的：括号内容再长也不许把右边的百分比顶出去，
+   真放不下时省略号收在括号内，数字本身完整。 */
+.meter-labels .meter-used {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.meter.is-compact .meter-probe {
+  font-size: 10px;
+}
+
 /* -------------------------------------------------------------- 开关 / 分段 */
 
 .toggle-row {
@@ -2414,6 +2442,19 @@ input[type='number']::-webkit-inner-spin-button {
   gap: 4px;
   white-space: nowrap;
 }
+
+/* 列表行里的探针读数：跟在「已用 / 配额」后面的一小段，
+   字号降一档、压暗一档，不与主值抢行。整行 nowrap，窄屏靠横向滚动而不是折行。 */
+.server-table-probe {
+  /* 列表行的探针读数，和卡片一样用括号跟在判定值后面 */
+  margin-left: 4px;
+  font-size: 10.5px;
+  color: var(--muted-soft);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+
 
 /* 费用两行（本月 / 余额），刷新按钮浮在右侧，别占掉一整行宽度 */
 .server-table td.server-table-cost {
@@ -4992,5 +5033,145 @@ input[type='number']::-webkit-inner-spin-button {
   .segmented button {
     padding: 5px 8px;
     font-size: 11.5px;
+  }
+}
+
+/* -------------------------------------------------------------- 流量探针（高级选项） */
+/* 实例设置最底部的一块折叠区，默认收起。整块只在编辑已有实例时出现，
+   不启用时对表单没有任何影响 —— 它是可选的高级项，不是必填项。 */
+.probe-fold {
+  margin-top: 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  overflow: hidden;
+}
+
+.probe-fold-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 11px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.probe-fold-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 状态胶囊：只表达「有没有在用」，不用颜色区分优先级，所以统一用中性灰，
+   只有「已生效」才用绿色 —— 那才是真的在补数据。 */
+.probe-state {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  color: var(--muted-soft);
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  white-space: nowrap;
+}
+
+.probe-state.is-active {
+  color: var(--green);
+  background: color-mix(in srgb, var(--green) 12%, transparent);
+}
+
+.probe-state.is-stale {
+  color: var(--amber);
+  background: color-mix(in srgb, var(--amber) 14%, transparent);
+}
+
+.probe-caret {
+  flex: none;
+  color: var(--muted-soft);
+  transition: transform 180ms var(--ease);
+}
+
+.probe-fold.is-open .probe-caret {
+  transform: rotate(180deg);
+}
+
+.probe-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 0 12px 13px;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+
+.probe-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.probe-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* 一键命令：等宽字体 + 允许换行。这条命令很长（带令牌），
+   窄屏上不折行会直接顶出对话框，所以这里必须 pre-wrap。 */
+.probe-command {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--ink) 3%, transparent);
+}
+
+.probe-command-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--muted-soft);
+}
+
+.probe-command-text {
+  display: block;
+  padding: 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  color: var(--ink-soft);
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.6;
+  /* 令牌很长，强制在任意位置断行，避免撑破对话框 */
+  white-space: pre-wrap;
+  word-break: break-all;
+  user-select: all;
+}
+
+@media (max-width: 700px) {
+  .probe-fold-head {
+    padding: 10px 10px;
+  }
+
+  .probe-body {
+    padding: 11px 10px;
+  }
+
+  /* 手机端状态胶囊可能挤掉标题，收到只留图标 + 短文案 */
+  .probe-fold-title {
+    font-size: 12px;
   }
 }

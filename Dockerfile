@@ -36,6 +36,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
 COPY --from=frontend /src/app/static ./app/static
+# 流量探针的一键脚本随镜像走，由 /api/v1/probe/install.sh 读出来注入令牌下发。
+# 只拷这一个文件，scripts/ 下那一堆开发期测试脚本不进镜像。
+COPY scripts/probe-install.sh ./scripts/probe-install.sh
 COPY docker-entrypoint.py ./docker-entrypoint.py
 
 RUN useradd --create-home --uid 10001 --shell /usr/sbin/nologin cdt \

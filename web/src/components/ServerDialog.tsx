@@ -5,6 +5,7 @@ import { DEFAULT_REGION, GROUP_ORDER, poolOf, regionsFor } from '../regions'
 import type { Server as ServerType, SiteType, StopMode } from '../types'
 import { Modal, Segmented } from './ui'
 import ConfirmDialog from './ConfirmDialog'
+import ProbeCard from './ProbeCard'
 
 const SITE_OPTIONS: { value: SiteType; label: string }[] = [
   { value: 'china', label: '中国站' },
@@ -29,6 +30,8 @@ type Props = {
   defaultThresholdPercent?: number
   onClose: () => void
   onSaved: (message: string) => void
+  /** 探针状态变了就地刷新列表，不关对话框（保存才关） */
+  onChanged?: () => void
 }
 
 export default function ServerDialog({
@@ -36,6 +39,7 @@ export default function ServerDialog({
   defaultThresholdPercent = 90,
   onClose,
   onSaved,
+  onChanged,
 }: Props) {
   const editing = Boolean(server && server.id)
   // 配额默认按地域的流量包额度给（中国内地 20 GB、非中国内地 200 GB），但可以手改：
@@ -359,6 +363,10 @@ export default function ServerDialog({
           placeholder="可选"
         />
       </div>
+
+      {/* 流量探针是可选高级项，只在编辑已有实例时出现（新建时还没有 id，发不了令牌）。
+          默认收起，不启用时这一块对表单没有任何影响。 */}
+      {editing && server && <ProbeCard server={server} onChanged={onChanged} />}
 
       {error && (
         <div className="auth-error">

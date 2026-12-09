@@ -383,6 +383,9 @@ export default function ServersView({
                   quota={server.quota_gb}
                   threshold={server.threshold_gb}
                   region={server.region_id}
+                  api={server.traffic_api_gb}
+                  probe={server.traffic_probe_gb}
+                  probeStale={server.probe?.state === 'stale'}
                 />
 
                 <CostRow
@@ -559,6 +562,15 @@ function ServerTable({
                     <span className="server-table-mono">
                       {(server.traffic_used ?? 0).toFixed(1)}
                     </span>
+                    {server.traffic_probe_gb !== null &&
+                      server.traffic_probe_gb !== undefined && (
+                        <span className="server-table-probe">
+                          （API {server.traffic_api_gb == null
+                            ? '—'
+                            : server.traffic_api_gb.toFixed(1)}
+                          {' · '}vnstat {server.traffic_probe_gb.toFixed(1)}）
+                        </span>
+                      )}
                     <span className="server-table-muted"> / {server.quota_gb} GB</span>
                     {(server.traffic_used ?? 0) >= server.threshold_gb && (
                       <AlertTriangle size={11} style={{ color: 'var(--red)' }} />

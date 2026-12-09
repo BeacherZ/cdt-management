@@ -328,6 +328,9 @@ export default function DashboardView({
                             quota={server.quota_gb}
                             threshold={server.threshold_gb}
                             region={server.region_id}
+                            api={server.traffic_api_gb}
+                            probe={server.traffic_probe_gb}
+                            probeStale={server.probe?.state === 'stale'}
                             compact
                           />
                         </div>

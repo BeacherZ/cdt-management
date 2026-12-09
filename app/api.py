@@ -10,12 +10,26 @@ import logging
 import math
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 
-from . import aliyun, balance, billing, ddns, dns, messages, notify, owners, repo, security, settings
+from . import (
+    aliyun,
+    balance,
+    billing,
+    ddns,
+    dns,
+    messages,
+    notify,
+    owners,
+    probe,
+    repo,
+    security,
+    settings,
+)
 from .shift import (
     PHASE_BREAKER,
     PHASE_ERROR,
@@ -132,6 +146,7 @@ SETTING_LABELS = {
     "traffic_threshold_pct": "流量阈值",
     "reconcile_interval": "同步间隔",
     "reconcile_offset": "巡检起始秒",
+    "public_url": "对外访问地址",
     "daily_report_enabled": "每日汇总",
     "daily_report_time": "汇总时间",
     "notify_on_shift": "联合换班通知",
@@ -208,6 +223,8 @@ def _config_from_draft(payload: dict[str, Any]) -> dict[str, str]:
     put("timezone", payload.get("timezone"))
     put("traffic_threshold_pct", payload.get("traffic_threshold_pct"))
     put("reconcile_interval", payload.get("reconcile_interval"))
+    # 对外访问地址：探针一键命令按它拼。留空表示「按请求头自动推断」。
+    put("public_url", payload.get("public_url"))
     put_bool("billing_enabled", payload.get("billing_enabled"))
     put_bool("daily_report_enabled", payload.get("daily_report_enabled"))
     put("daily_report_time", payload.get("daily_report_time"))
@@ -329,6 +346,70 @@ def require_csrf(request: Request) -> None:
     header = request.headers.get("x-cdt-csrf", "")
     if not cookie or cookie != header:
         raise HTTPException(status_code=403, detail="CSRF 校验失败")
+
+
+# --------------------------------------------------------------------------
+# 流量探针（vnstat）：令牌鉴权与地址拼装
+# --------------------------------------------------------------------------
+
+# 脚本每 5 分钟上报一次。写进 /probe/config 的回执里，脚本按这个值装 timer，
+# 以后想调节奏只改服务端，不用让所有人重装。
+PROBE_REPORT_INTERVAL = 300
+# 同一台机器两次上报的最小间隔。脚本被手动多跑几次、或者用户装了两遍，
+# 都不至于把库刷成高频写入。只对「读数完全没变」的重复上报生效 ——
+# 读数变了就该落库，否则手动排障时打一次接口看不到任何反应。
+PROBE_MIN_GAP = 5.0
+PROBE_SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "probe-install.sh"
+
+_probe_lock = threading.Lock()
+# server_id -> (上次落库时刻, 上次的原始读数签名)
+_probe_last_report: dict[int, tuple[float, tuple[int, int, float]]] = {}
+
+
+def _probe_token(request: Request) -> str:
+    """从 Authorization 头取令牌明文。只认 Bearer，不接受查询串。"""
+    header = request.headers.get("authorization", "")
+    scheme, _, raw = header.partition(" ")
+    if scheme.lower() != "bearer" or not raw.strip():
+        raise HTTPException(status_code=401, detail="缺少探针令牌")
+    return raw.strip()
+
+
+def _probe_auth(request: Request) -> dict[str, Any]:
+    """用探针令牌换实例。找不到就是 401 —— 不区分「令牌错」和「实例已删」，
+    避免拿一个无效令牌来试探哪些实例存在。"""
+    server = repo.server_by_probe_token(probe.hash_token(_probe_token(request)))
+    if server is None:
+        raise HTTPException(status_code=401, detail="探针令牌无效")
+    return server
+
+
+def _probe_base(request: Request) -> str:
+    """面板对外的根地址，用来拼一键命令和脚本里的上报地址。
+
+    优先用「设置 → 对外访问地址」：反代挂在子路径（`/cdt/`）时，
+    `proxy_pass` 会把前缀剥掉，只靠 Host 头拼出来的地址会少一段，
+    脚本上报全部 404。没有配置时按反代传来的协议和 Host 兜底。
+    """
+    configured = str(repo.get_setting("public_url", "") or "").strip()
+    if configured:
+        return configured.rstrip("/")
+    proto = (request.headers.get("x-forwarded-proto") or "http").split(",")[0].strip()
+    host = (request.headers.get("host") or "").strip()
+    if not host:
+        return ""
+    return f"{proto or 'http'}://{host}"
+
+
+def _probe_command(request: Request, token: str) -> str:
+    """给用户复制的一行命令。令牌放请求头：反代 access log 默认记 URL 不记 header。"""
+    base = _probe_base(request)
+    if not base:
+        return ""
+    return (
+        f'curl -fsSL -H "Authorization: Bearer {token}" '
+        f"{base}/api/v1/probe/install.sh | sudo sh"
+    )
 
 
 def _error(status: int, code: str, message: str) -> JSONResponse:
@@ -543,6 +624,19 @@ def _finite_gb(value: Any, fallback: float = 0.0) -> float:
     return number if math.isfinite(number) else fallback
 
 
+def _opt_gb(value: Any) -> float | None:
+    """可选流量读数：没读过 / 脏值一律 None，绝不折成 0。
+
+    折成 0 会被界面读成「这台本月一点流量都没用」，而真相是「这一轮没读上」。
+    卡片那一行要么显示数字，要么整行不渲染。
+    """
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
 def server_summary(
     server: dict[str, Any],
     managed: dict[int, dict[str, Any]] | None = None,
@@ -564,6 +658,12 @@ def server_summary(
         "remark": server.get("remark") or "",
         "traffic_used": used,
         "traffic_percent": round((used or 0) / quota * 100, 2) if used is not None else None,
+        # 两个原始读数分开给：卡片要同时显示「API 读到多少」和「vnstat 读到多少」，
+        # 只给取大后的 used 没法解释「为什么面板比控制台高」。
+        # 探针没启用时这两个都是 None，前端据此不渲染那一行。
+        "traffic_api_gb": _opt_gb(server.get("traffic_api_gb")),
+        "traffic_probe_gb": _opt_gb(server.get("traffic_probe_gb")),
+        "probe": probe.describe(server),
         "instance_status": server.get("instance_status") or "Unknown",
         "stop_mode": repo.normalize_stop_mode(server.get("stop_mode")),
         "stopped_mode": server.get("stopped_mode") or "",
@@ -879,6 +979,118 @@ def register(app: FastAPI) -> None:
     def server_samples(server_id: int, hours: int = 72, user: str = Depends(require_admin)):  # noqa: ANN202, ARG001
         return {"items": repo.list_samples(server_id, max(1, min(hours, 720)))}
 
+    # -- 流量探针（vnstat，可选） ----------------------------------------
+    # 这一组是**可选高级项**：不生成令牌的实例 probe_last_at 恒为 0，
+    # 巡检里 probe.current() 直接返回 None，判定值就是纯 API 值。
+    @app.post("/api/v1/servers/{server_id}/probe-token")
+    def create_probe_token(request: Request, server_id: int, user: str = Depends(require_admin)):  # noqa: ANN202, ARG001
+        require_csrf(request)
+        server = repo.get_server(server_id)
+        if server is None:
+            raise HTTPException(status_code=404, detail="实例不存在")
+        raw, hashed = probe.make_token()
+        repo.set_probe_token(server_id, hashed)
+        # 明文只在这里出现一次，库里只留 sha256。丢了就重新生成，不提供找回。
+        return {
+            "token": raw,
+            "command": _probe_command(request, raw),
+            "net_mode": probe.normalize_net_mode(server.get("net_mode")),
+        }
+
+    @app.delete("/api/v1/servers/{server_id}/probe-token")
+    def remove_probe_token(request: Request, server_id: int, user: str = Depends(require_admin)):  # noqa: ANN202, ARG001
+        """停用探针：令牌、读数、时间戳一起清，判定立刻回退纯 API。"""
+        require_csrf(request)
+        if repo.get_server(server_id) is None:
+            raise HTTPException(status_code=404, detail="实例不存在")
+        repo.clear_probe(server_id)
+        return {"ok": True}
+
+    @app.post("/api/v1/servers/{server_id}/net-mode")
+    def set_net_mode(request: Request, server_id: int, payload: dict[str, Any], user: str = Depends(require_admin)):  # noqa: ANN202, ARG001
+        require_csrf(request)
+        if repo.get_server(server_id) is None:
+            raise HTTPException(status_code=404, detail="实例不存在")
+        mode = probe.normalize_net_mode(payload.get("net_mode"))
+        repo.set_net_mode(server_id, mode)
+        return {"ok": True, "net_mode": mode}
+
+    @app.get("/api/v1/probe/config")
+    def probe_config(request: Request):  # noqa: ANN202
+        """探针启动时拉一次：确认实例、池、配额、口径。
+
+        走独立令牌鉴权，不走登录态 —— 脚本在别人的 VPS 上，没有 cookie。
+        """
+        server = _probe_auth(request)
+        region = str(server.get("region_id") or "")
+        return {
+            "ok": True,
+            "server_id": int(server["id"]),
+            "label": str(server.get("label") or ""),
+            "region_id": region,
+            "pool": aliyun.pool_of(region),
+            "quota_gb": float(server.get("quota_gb") or 0),
+            "threshold_gb": float(server.get("threshold_gb") or 0),
+            "net_mode": probe.normalize_net_mode(server.get("net_mode")),
+            "net_mode_label": probe.MODE_LABELS[
+                probe.normalize_net_mode(server.get("net_mode"))
+            ],
+            "month": probe.cdt_month(),
+            "interval": PROBE_REPORT_INTERVAL,
+        }
+
+    @app.post("/api/v1/probe/report")
+    def probe_report(request: Request, payload: dict[str, Any]):  # noqa: ANN202
+        server = _probe_auth(request)
+        server_id = int(server["id"])
+        now = time.time()
+        # 限速而不是报错：脚本遇到 4xx 会以为配置错了，可能触发它自己的重试，
+        # 结果越限越凶。这里直接 200 跳过，脚本照常等下个周期。
+        try:
+            report = probe.parse_report(payload)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        signature = (
+            int(report["rx"]),
+            int(report["tx"]),
+            round(float(report.get("offset_gb") or 0), 3),
+        )
+        with _probe_lock:
+            last = _probe_last_report.get(server_id)
+            throttled = (
+                last is not None and last[1] == signature and now - last[0] < PROBE_MIN_GAP
+            )
+            if not throttled:
+                _probe_last_report[server_id] = (now, signature)
+        result = probe.apply(server, report, now, persist=not throttled)
+        if throttled:
+            # 只是省掉一次重复写库，回执照给真实读数。
+            result["throttled"] = True
+        return result
+
+    @app.get("/api/v1/probe/install.sh")
+    def probe_install_script(request: Request):  # noqa: ANN202
+        """下发一键脚本，令牌与面板地址在服务端就地注入。
+
+        令牌放在请求头里而不是 URL 查询串：反代的 access log 默认记 URL，
+        记 header 的很少。命令本身还是会留在用户的 shell history 里，
+        界面上要提醒一句。
+        """
+        _probe_auth(request)
+        path = PROBE_SCRIPT
+        if not path.is_file():
+            raise HTTPException(status_code=500, detail="安装脚本缺失，请重新构建镜像")
+        body = path.read_text(encoding="utf-8")
+        body = body.replace("__CDT_BASE__", _probe_base(request))
+        body = body.replace("__CDT_TOKEN__", _probe_token(request))
+        body = body.replace("__CDT_VERSION__", settings.VERSION)
+        return PlainTextResponse(
+            body,
+            media_type="text/x-shellscript; charset=utf-8",
+            headers={"Cache-Control": "no-store"},
+        )
+
+
     # -- 单机保活 -------------------------------------------------------
     @app.get("/api/v1/keepalives")
     def keepalives(user: str = Depends(require_admin)):  # noqa: ANN202, ARG001
@@ -1141,6 +1353,8 @@ def register(app: FastAPI) -> None:
             "traffic_threshold_pct": config.get("traffic_threshold_pct"),
             "reconcile_interval": config.get("reconcile_interval"),
             "reconcile_offset": config.get("reconcile_offset") or "0",
+            # 空串 = 按请求头推断。反代挂子路径时填上完整地址，否则探针命令会少一段前缀。
+            "public_url": config.get("public_url") or "",
             "billing_enabled": config.get("billing_enabled", "1") == "1",
             "billing_interval": config.get("billing_interval") or "600",
             "daily_report_enabled": config.get("daily_report_enabled") == "1",
@@ -1241,6 +1455,16 @@ def register(app: FastAPI) -> None:
             if not 0 <= offset <= 59:
                 raise ValueError("巡检起始秒应在 0–59 之间")
             updates["reconcile_offset"] = str(offset)
+        if payload.get("public_url") is not None:
+            url = str(payload["public_url"]).strip().rstrip("/")
+            if url:
+                if not url.startswith(("http://", "https://")):
+                    raise ValueError("对外访问地址要以 http:// 或 https:// 开头")
+                # 只做格式校验，不做连通性检查：填错了顶多是探针命令连不上，
+                # 不该因此拦住整张设置表单保存。
+                if len(url) > 200:
+                    raise ValueError("对外访问地址过长")
+            updates["public_url"] = url
 
         put_bool("billing_enabled", payload.get("billing_enabled"))
         if payload.get("billing_interval") is not None:

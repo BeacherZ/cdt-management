@@ -7,6 +7,7 @@ import {
   Globe2,
   Info,
   KeyRound,
+  Link2,
   LoaderCircle,
   Palette,
   Save,
@@ -141,6 +142,7 @@ export default function SettingsView({ settings, onSaved, onDirtyChange }: Props
         theme: form.theme,
         skin: form.skin,
         timezone: form.timezone,
+        public_url: form.public_url,
         traffic_threshold_pct: Number(form.traffic_threshold_pct),
         reconcile_interval: Number(form.reconcile_interval),
         reconcile_offset: Number(form.reconcile_offset),
@@ -371,6 +373,24 @@ export default function SettingsView({ settings, onSaved, onDirtyChange }: Props
                       ))}
                     </select>
                     <div className="hint">排班、日报、事件时间都按这个时区显示。</div>
+                  </div>
+                  <div className="field">
+                    <label htmlFor="publicUrl">
+                      <Link2 size={12} /> 对外访问地址
+                    </label>
+                    <input
+                      id="publicUrl"
+                      className="input"
+                      value={form.public_url}
+                      onChange={(event) =>
+                        patch((draft) => (draft.public_url = event.target.value))
+                      }
+                      placeholder="https://cdt.example.com"
+                    />
+                    <div className="hint">
+                      流量探针的一键命令按这个地址生成。面板挂在反向代理的子路径
+                      （如 /cdt/）时必填，留空则按当前访问地址自动判断。
+                    </div>
                   </div>
                   <div className="field">
                     <label htmlFor="billingInterval">费用查询间隔（秒）</label>

@@ -1,12 +1,19 @@
 name: build
 
 # 推 main → 只验证镜像能不能编出来，不推送（软件包里不留开发版）
+# 推 dev  → 构建并推送 :dev，但每次推之前先删掉旧的 :dev 版本，永远只留一个
 # 打 v* 标签 → 构建并推送，一个发行版对应软件包里一个版本
 # 手动触发 → 同 main，只构建不推送（想推就走打标签）
 #
 # **为什么 main 不推送**：以前每次提交都推一个 sha 镜像，结果软件包里堆了
 # 210 个版本、其中 180 个没 tag，和发行版完全对不上。现在只有发版才落盘，
 # 发行版数量和软件包版本数量就一一对应了。
+#
+# **为什么 dev 要先删后推**：GHCR 每次推同一个 tag 都会新建一个 package
+# version，旧的那条变成 untagged 留在列表里，推十次就多九条垃圾。所以 dev
+# 每次构建前先把当前带 dev 标签的那个版本删掉，再推新的，列表里始终只有
+# 一个 :dev。dev 分支也刻意不生成 sha- 标签：一旦旧版本带着 sha-xxxxxxx
+# 留下来，按 dev 过滤就删不到它，照样会堆积。
 #
 # paths-ignore：只改文档不重跑构建。注意路径过滤对 tag 推送不生效
 # （官方文档："Path filters are not evaluated for pushes of tags."），
@@ -18,7 +25,6 @@ on:
     paths-ignore:
       - '**.md'
       - 'docs/**'
-      - 'scripts/**'
       - 'LICENSE'
       - '.gitignore'
       - '.github/workflows/**'
@@ -70,11 +76,33 @@ jobs:
       - uses: docker/setup-buildx-action@v3
 
       - uses: docker/login-action@v3
-        if: github.ref_type == 'tag'
+        if: github.ref_type == 'tag' || github.ref == 'refs/heads/dev'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      # dev 只留一个 :dev：推之前先删掉当前带 dev 标签的那个版本。
+      # 只按「标签里恰好有 dev」筛选，v1.8.x / latest / sha-* 一个都不碰。
+      # 用 -f 判断存在性再删，删完再推，任何时刻列表里最多一个 dev。
+      # 整段失败不阻断构建（|| true）：清理是锦上添花，编不出来才是真事故。
+      - name: 清理旧的 dev 镜像
+        if: github.ref == 'refs/heads/dev' && github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          owner="$(echo "${GITHUB_REPOSITORY%%/*}" | tr '[:upper:]' '[:lower:]')"
+          pkg="$(echo "${GITHUB_REPOSITORY##*/}" | tr '[:upper:]' '[:lower:]')"
+          echo "清理 ${owner}/${pkg} 的旧 dev 版本"
+          gh api "/users/${owner}/packages/container/${pkg}/versions" --paginate \
+            --jq '.[] | select((.metadata.container.tags // []) | index("dev")) | .id' \
+            2>/dev/null | while read -r id; do
+              [ -n "$id" ] || continue
+              echo "delete version ${id}"
+              gh api -X DELETE "/users/${owner}/packages/container/${pkg}/versions/${id}" \
+                || echo "删除 ${id} 失败（可能无 packages 权限），跳过"
+            done || echo "列出版本失败，跳过清理"
 
       # 只有发版才推送，所以这里产出的 tag 只服务发行版：
       #   latest      最新发行版，给日常 pull 用
@@ -95,15 +123,16 @@ jobs:
           tags: |
             type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
             type=ref,event=tag
-            type=sha,prefix=sha-
+            type=sha,prefix=sha-,enable=${{ github.ref_type == 'tag' }}
+            type=raw,value=dev,enable=${{ github.ref == 'refs/heads/dev' }}
 
       - uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          # main / dev / 手动触发只验证能编出来，不落盘：软件包里不留开发版，
-          # 发行版与软件包版本才能一一对应。
-          push: ${{ github.ref_type == 'tag' }}
+          # main / 手动触发只验证能编出来，不落盘；dev 推 :dev 供测试；
+          # 打 v* 标签才落正式版本。软件包里不会因为日常提交堆出无 tag 的版本。
+          push: ${{ github.ref_type == 'tag' || github.ref == 'refs/heads/dev' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           # 一键脚本靠 cn.cdt-management.version 这个 label 判断要不要升级。

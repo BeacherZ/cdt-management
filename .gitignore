@@ -18,6 +18,7 @@ web-glass/dist/
 .idea/
 .vscode/
 test-data/
+test-data-probe/
 test-smoke/
 
 # 截图回归跑出来的图不进货：仓库里只留 README 用的首页和通知示例

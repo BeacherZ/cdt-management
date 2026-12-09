@@ -192,6 +192,9 @@ export function Meter({
   threshold,
   region,
   compact = false,
+  api,
+  probe,
+  probeStale = false,
 }: {
   used: number | null
   quota: number
@@ -200,6 +203,12 @@ export function Meter({
   region?: string | null
   /** 紧凑模式：只报「已用 + 百分比」，阈值只留刻度线，给列表行那种窄列用 */
   compact?: boolean
+  /** 最近一次阿里云 CDT 读数。与 probe 一起给时才渲染第二行 */
+  api?: number | null
+  /** 最近一次 vnstat 读数。null / undefined 表示这台没启用探针，第二行不渲染 */
+  probe?: number | null
+  /** 探针读数已过期：数字照显示，但要标明它已不参与判定 */
+  probeStale?: boolean
 }) {
   // 分母只认配额（后端按地域给默认额度，用户可改），和通知、概览流量圈一个口径；
   // 阈值只用来定颜色和那条刻度线，不参与百分比。
@@ -255,7 +264,15 @@ export function Meter({
   const meterTitle = `阈值线 ${thresholdPercent.toFixed(0)}% · ${fmtGb(threshold)} GB`
   // 文字那行写「总配额」而不是「配额」：这一格是实例设置里填的总量，和阈值/剩余
   // 区分开，避免读成「本包还剩多少」。
-  const labelTitle = `${poolName(region)} · 总配额 ${fmtGb(base)} GB`
+  const probeText =
+    probe === null || probe === undefined
+      ? ''
+      : `（API ${api === null || api === undefined ? '—' : api.toFixed(1)} · vnstat ${probe.toFixed(1)}${probeStale ? ' · 已过期' : ''}）`
+  // 紧凑模式是概览表格那种一百来像素宽的列，括号塞进去只会被截断，
+  // 所以那里不画，改成并进悬停提示 —— 细节留给实例卡片。
+  const labelTitle =
+    `${poolName(region)} · 总配额 ${fmtGb(base)} GB` +
+    (compact && probeText ? ` · ${probeText.replace(/[（）]/g, '')}` : '')
 
   return (
     <div className={`meter${compact ? ' is-compact' : ''}`} title={meterTitle}>
@@ -266,7 +283,14 @@ export function Meter({
       </div>
       {/* 自己的 title 会盖住外层，所以悬停这行数字给的是包信息，不是阈值信息 */}
       <div className="meter-labels" title={labelTitle}>
-        <span>{used === null ? '未读取' : `${used.toFixed(2)} GB`}</span>
+        <span className="meter-used">
+          {used === null ? '未读取' : `${used.toFixed(2)} GB`}
+          {/* 探针读数直接跟在判定值后面，不另起一行：卡片高度不变，
+              又能一眼看出「这个数为什么比控制台高」。 */}
+          {!compact && probeText && (
+            <span className={`meter-probe${probeStale ? ' is-stale' : ''}`}>{probeText}</span>
+          )}
+        </span>
         {/* 只留百分比：分母是总配额这件事由悬浮提示说明（「海外包 · 总配额 200 GB」），
             一行里再挤一串配额数字，窄卡上容易折行，信息也重复。 */}
         <span>{rawPercent.toFixed(1)}%</span>

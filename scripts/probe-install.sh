@@ -1,0 +1,469 @@
+#!/bin/sh
+# CDT-Management · 流量探针一键安装（vnstat）
+#
+# 这个文件由面板的 /api/v1/probe/install.sh 下发，服务端会把下面三个占位符
+# 就地替换掉。**不要直接执行仓库里的这个文件** —— 占位符没替换时它只会报错退出。
+#
+#   用法（面板上复制，不要手写）：
+#     curl -fsSL -H "Authorization: Bearer <令牌>" <面板地址>/api/v1/probe/install.sh | sudo sh
+#
+#   可选参数（接在 sh 后面）：
+#     sh -s -- --offset 12.5      本月已用量修正（GB），vnstat 从安装时刻才开始记账
+#     sh -s -- --iface eth0,eth1  手动指定网卡，默认自动识别
+#     sh -s -- --reset            清掉本地账本重新累计
+#     sh -s -- --uninstall        卸载探针（不卸载 vnstat）
+#
+# 设计要点：
+#   * 只做出站请求，不在本机开任何端口，也不需要面板能反向访问到这台机器。
+#   * 令牌落在 /etc/cdt-probe/token（0600），不进命令行参数（ps 可见）、不进 URL。
+#   * 本地维护 peak 账本：vnstat 的库被删、重装系统后，读数也不会掉回 0。
+#   * 同时支持 systemd（Debian/Ubuntu/CentOS）与 OpenRC（Alpine）：
+#     有 systemd 用 service+timer，否则用 cron。Alpine 上还兼容 busybox 的
+#     crond 和 ip 命令，不要求装 iproute2。
+#   * 只依赖 curl 与 jq（都是几百 KB 级），不拉 python3 —— Alpine 上装 python3
+#     要 40 MB 以上，为了读一个 JSON 不值。
+
+set -eu
+
+CDT_BASE="__CDT_BASE__"
+CDT_TOKEN="__CDT_TOKEN__"
+CDT_VERSION="__CDT_VERSION__"
+
+STATE_DIR=/etc/cdt-probe
+LIB_DIR=/usr/local/lib/cdt-probe
+STATE_FILE=/var/lib/cdt-probe/state.json
+SERVICE=cdt-probe
+CRON_TAG="# cdt-probe (managed by CDT-Management)"
+
+OFFSET="0"
+IFACE_ARG=""
+DO_RESET=0
+DO_UNINSTALL=0
+
+log()  { printf '  %s\n' "$*"; }
+ok()   { printf '  \033[32m✓\033[0m %s\n' "$*"; }
+warn() { printf '  \033[33m!\033[0m %s\n' "$*" >&2; }
+die()  { printf '  \033[31m✗\033[0m %s\n' "$*" >&2; exit 1; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --offset)    OFFSET="${2:-0}"; shift 2 ;;
+    --offset=*)  OFFSET="${1#*=}"; shift ;;
+    --iface)     IFACE_ARG="${2:-}"; shift 2 ;;
+    --iface=*)   IFACE_ARG="${1#*=}"; shift ;;
+    --reset)     DO_RESET=1; shift ;;
+    --uninstall) DO_UNINSTALL=1; shift ;;
+    -h|--help)   sed -n '2,26p' "$0" 2>/dev/null || true; exit 0 ;;
+    *) die "未知参数：$1（可用：--offset --iface --reset --uninstall）" ;;
+  esac
+done
+
+[ "$(id -u)" -eq 0 ] || die "请用 root 运行（命令前面有 sudo）"
+
+# --------------------------------------------------------------------------
+# 环境探测
+# --------------------------------------------------------------------------
+PKG=""
+if command -v apt-get >/dev/null 2>&1; then PKG=apt
+elif command -v apk >/dev/null 2>&1; then PKG=apk
+elif command -v dnf >/dev/null 2>&1; then PKG=dnf
+elif command -v yum >/dev/null 2>&1; then PKG=yum
+fi
+
+pkg_install() {
+  case "$PKG" in
+    apt) DEBIAN_FRONTEND=noninteractive apt-get install -y -q "$@" >/dev/null 2>&1 ;;
+    apk) apk add --no-cache "$@" >/dev/null 2>&1 ;;
+    dnf) dnf install -y -q "$@" >/dev/null 2>&1 ;;
+    yum) yum install -y -q "$@" >/dev/null 2>&1 ;;
+    *) return 1 ;;
+  esac
+}
+
+# 三种调度环境：systemd / OpenRC（Alpine）/ 只有 cron
+INIT=none
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  INIT=systemd
+elif command -v rc-service >/dev/null 2>&1; then
+  INIT=openrc
+elif command -v crond >/dev/null 2>&1 || [ -x /usr/sbin/crond ] || [ -d /etc/cron.d ]; then
+  INIT=cron
+fi
+# vnstat 的服务名在 Debian 是 vnstat，在 Alpine 是 vnstatd，按实际存在的挑
+vnstat_service() {
+  for name in vnstat vnstatd; do
+    if [ -f "/etc/init.d/$name" ]; then echo "$name"; return 0; fi
+    if command -v systemctl >/dev/null 2>&1 && systemctl list-unit-files "$name.service" >/dev/null 2>&1; then
+      echo "$name"; return 0
+    fi
+  done
+  echo vnstat
+}
+
+# --------------------------------------------------------------------------
+# 卸载
+# --------------------------------------------------------------------------
+cron_remove() {
+  for file in /etc/cron.d/cdt-probe /etc/crontabs/root /var/spool/cron/root /var/spool/cron/crontabs/root; do
+    [ -f "$file" ] || continue
+    grep -v "cdt-probe" "$file" > "$file.cdt-tmp" 2>/dev/null || : > "$file.cdt-tmp"
+    cat "$file.cdt-tmp" > "$file" 2>/dev/null || true
+    rm -f "$file.cdt-tmp"
+  done
+}
+
+if [ "$DO_UNINSTALL" -eq 1 ]; then
+  case "$INIT" in
+    systemd)
+      systemctl disable --now "$SERVICE.timer" >/dev/null 2>&1 || true
+      systemctl disable --now "$SERVICE.service" >/dev/null 2>&1 || true
+      rm -f "/etc/systemd/system/$SERVICE.service" "/etc/systemd/system/$SERVICE.timer"
+      systemctl daemon-reload >/dev/null 2>&1 || true
+      ;;
+    *)
+      cron_remove
+      ;;
+  esac
+  rm -rf "$STATE_DIR" "$LIB_DIR" /var/lib/cdt-probe
+  ok "探针已卸载（vnstat 本身保留，不需要可以自己卸载）"
+  log "别忘了回面板把这条实例的探针停用，否则那边还会显示「等待上报」"
+  exit 0
+fi
+
+[ -n "$CDT_BASE" ] || die "面板地址为空，请回面板重新复制命令"
+[ -n "$CDT_TOKEN" ] || die "令牌为空，请回面板重新复制命令"
+if [ "$INIT" = none ]; then
+  die "既没有 systemd 也没有 cron，无法安排定时上报"
+fi
+
+# --------------------------------------------------------------------------
+# 依赖：vnstat + curl + jq
+# --------------------------------------------------------------------------
+need=""
+command -v vnstat >/dev/null 2>&1 || need="$need vnstat"
+command -v curl   >/dev/null 2>&1 || need="$need curl"
+command -v jq     >/dev/null 2>&1 || need="$need jq"
+if [ -n "$need" ]; then
+  [ -n "$PKG" ] || die "缺少$need，且找不到包管理器，请手动安装"
+  log "安装$need…"
+  if [ "$PKG" = apt ]; then apt-get update -q >/dev/null 2>&1 || true; fi
+  pkg_install $need || die "安装$need 失败"
+fi
+ok "vnstat $(vnstat --version 2>/dev/null | head -1 | awk '{print $2}')"
+
+# vnstat 的开机自启比什么都重要：只 start 不 enable 的话，重启后它不再累计，
+# 探针会一直上报同一个冻结值，看着在跑其实早就瞎了。
+VSVC="$(vnstat_service)"
+case "$INIT" in
+  systemd)
+    systemctl enable --now "$VSVC" >/dev/null 2>&1 || warn "vnstat 服务启动失败，稍后手动确认"
+    ;;
+  openrc)
+    rc-update add "$VSVC" default >/dev/null 2>&1 || true
+    rc-service "$VSVC" start >/dev/null 2>&1 || warn "vnstat 服务启动失败，稍后手动确认"
+    ;;
+  cron)
+    service "$VSVC" start >/dev/null 2>&1 || warn "vnstat 服务启动失败，稍后手动确认"
+    ;;
+esac
+ok "vnstat 服务已就绪（$VSVC）"
+
+# --------------------------------------------------------------------------
+# 网卡
+# --------------------------------------------------------------------------
+pick_ifaces() {
+  if [ -n "$IFACE_ARG" ]; then
+    echo "$IFACE_ARG" | tr ',' ' '
+    return
+  fi
+  # 默认出口网卡最准。busybox 的 ip 与 iproute2 都支持 route get，
+  # 拿不到再退回 /proc/net/route（Alpine 上不一定装了 iproute2）。
+  dev=""
+  if command -v ip >/dev/null 2>&1; then
+    dev="$(ip route get 1.1.1.1 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -1)"
+  fi
+  if [ -z "$dev" ] && [ -f /proc/net/route ]; then
+    dev="$(awk '$2=="00000000" {print $1; exit}' /proc/net/route)"
+  fi
+  if [ -n "$dev" ]; then echo "$dev"; return; fi
+  for path in /sys/class/net/*; do
+    name="$(basename "$path")"
+    case "$name" in
+      lo|docker*|veth*|br-*|virbr*|tailscale*|tun*|tap*|wg*) continue ;;
+    esac
+    echo "$name"
+  done
+}
+
+IFACES="$(pick_ifaces)"
+[ -n "$(echo $IFACES | tr -d ' \n')" ] || die "识别不到网卡，请用 --iface 手动指定"
+# 多网卡时 pick_ifaces 逐行输出，这里统一折成一行 CSV
+IFACES="$(echo $IFACES)"
+IFACE_CSV="$(echo "$IFACES" | tr ' ' ',')"
+ok "统计网卡：$IFACE_CSV"
+
+# --------------------------------------------------------------------------
+# 拉配置（顺带验证令牌和面板可达性）
+# --------------------------------------------------------------------------
+cfg="$(curl -fsS --max-time 20 -H "Authorization: Bearer $CDT_TOKEN" \
+        "$CDT_BASE/api/v1/probe/config" 2>/dev/null)" \
+  || die "连不上面板或令牌无效：$CDT_BASE（反代要放行 /api/v1/probe/）"
+
+cfg_get() {
+  printf '%s' "$cfg" | jq -r --arg k "$1" '.[$k] // ""' 2>/dev/null
+}
+
+LABEL="$(cfg_get label)"
+POOL="$(cfg_get pool)"
+QUOTA="$(cfg_get quota_gb)"
+MODE_LABEL="$(cfg_get net_mode_label)"
+INTERVAL="$(cfg_get interval)"
+[ -n "$INTERVAL" ] || INTERVAL=300
+[ -n "$QUOTA" ] || QUOTA=0
+
+if [ "$POOL" = "china" ]; then POOL_CN="国内池"; else POOL_CN="海外池"; fi
+log "实例：${LABEL:-未知}（$(cfg_get region_id)，${POOL_CN} ${QUOTA} GB/月）"
+log "口径：${MODE_LABEL}"
+
+# 修正值必须是数字，且不能超过配额：单机用量不可能超过整包额度，超了就是填错了。
+# 两件事分开校验 —— 混在一起报「超过配额」会把人带偏。
+case "$OFFSET" in
+  ''|*[!0-9.]*) die "修正值必须是数字（单位 GB），当前：$OFFSET" ;;
+esac
+if ! awk -v o="$OFFSET" -v q="$QUOTA" 'BEGIN{exit !(o<=q)}'; then
+  die "修正值 ${OFFSET} GB 超过配额 ${QUOTA} GB，请填本机当月已用量"
+fi
+
+# --------------------------------------------------------------------------
+# 落盘
+# --------------------------------------------------------------------------
+mkdir -p "$STATE_DIR" "$LIB_DIR" "$(dirname "$STATE_FILE")"
+chmod 700 "$STATE_DIR"
+umask 077
+printf '%s' "$CDT_TOKEN" > "$STATE_DIR/token"
+printf '%s' "$CDT_BASE"  > "$STATE_DIR/base"
+printf '%s' "$IFACE_CSV" > "$STATE_DIR/iface"
+chmod 600 "$STATE_DIR/token" "$STATE_DIR/base" "$STATE_DIR/iface"
+ok "令牌已写入 $STATE_DIR/token（0600）"
+
+if [ "$DO_RESET" -eq 1 ]; then
+  rm -f "$STATE_FILE"
+  ok "本地账本已清空"
+fi
+
+if [ ! -f "$STATE_FILE" ]; then
+  # CDT 免费额度按北京时间自然月重置，账本也跟着北京时间翻月，
+  # 与面板的显示时区无关（面板时区是用户可改的）。
+  MONTH="$(TZ=Asia/Shanghai date +%Y-%m)"
+  jq -n --arg m "$MONTH" --argjson o "$OFFSET" \
+    '{month:$m, peak_gb:0, offset_gb:$o, offset_month:$m, peak_at:0}' > "$STATE_FILE"
+  if awk -v o="$OFFSET" 'BEGIN{exit !(o>0)}'; then
+    ok "本月已用修正：${OFFSET} GB（只在本月生效，跨月自动失效）"
+  fi
+fi
+
+# --------------------------------------------------------------------------
+# 上报脚本（POSIX sh + jq，Alpine 的 busybox 也能跑）
+# --------------------------------------------------------------------------
+cat > "$LIB_DIR/report.sh" <<'SH'
+#!/bin/sh
+# 把 vnstat 的本月读数上报给面板。由面板下发的安装脚本写入，不要手改。
+#
+# 三条容易出错的地方，这里都按最保守的方式处理：
+# 1. 单位：vnstat --json 的 rx/tx 是 KiB，不是字节。少乘 1024 会让数字差三个
+#    数量级，面板的护栏会直接丢弃（不误停，但探针等于白装）。
+# 2. 记账起点：vnstat 从安装那一刻才开始累计，当月之前的量它不知道。所以本地
+#    记一本 peak 账本：读数只增不减，库被删 / 重装后也不会掉回 0。
+# 3. 月份：按北京时间翻月。面板会校验上报的月份，对不上整条丢弃 ——
+#    宁可少一次上报，也不要用上个月的数去判这个月的保护。
+
+set -eu
+
+STATE_DIR=/etc/cdt-probe
+STATE_FILE=/var/lib/cdt-probe/state.json
+
+read_file() { [ -f "$1" ] && cat "$1" || echo ""; }
+
+BASE="$(read_file "$STATE_DIR/base")"
+TOKEN="$(read_file "$STATE_DIR/token")"
+IFACES="$(read_file "$STATE_DIR/iface" | tr ',' ' ')"
+[ -n "$BASE" ] && [ -n "$TOKEN" ] || { echo "探针未配置（缺 base/token），跳过" >&2; exit 1; }
+[ -n "$(echo "$IFACES" | tr -d ' ')" ] || { echo "没有网卡可统计，跳过" >&2; exit 1; }
+
+MONTH="$(TZ=Asia/Shanghai date +%Y-%m)"
+RX=0
+TX=0
+SEEN=0
+
+for iface in $IFACES; do
+  raw="$(vnstat --json -i "$iface" 2>/dev/null || true)"
+  [ -n "$raw" ] || continue
+  pair="$(printf '%s' "$raw" | jq -r '
+    (if (.interfaces // [] | length) > 0
+     then [ (.interfaces // [])[] | (.traffic.month // [])[] ]
+     else ((.traffic.month // .traffic.months) // [])
+     end) as $m
+    | if ($m | length) == 0 then empty
+      else ($m | last | "\(.rx // 0) \(.tx // 0)") end
+  ' 2>/dev/null || true)"
+  [ -n "$pair" ] || continue
+  r="$(echo "$pair" | awk '{print $1}')"
+  t="$(echo "$pair" | awk '{print $2}')"
+  RX=$((RX + r * 1024))
+  TX=$((TX + t * 1024))
+  SEEN=$((SEEN + 1))
+done
+
+if [ "$SEEN" -eq 0 ]; then
+  # vnstat 还没攒够第一个统计周期，或者服务没在跑。报上去会污染读数，
+  # 直接跳过：面板那边 15 分钟没更新就自动回退纯 API，不会误停。
+  echo "vnstat 暂时没有本月数据，跳过本次上报" >&2
+  exit 0
+fi
+
+# 账本：同月才沿用，跨月自动归零
+if [ -f "$STATE_FILE" ]; then
+  PEAK="$(jq -r --arg m "$MONTH" 'if .month==$m then (.peak_gb // 0) else 0 end' "$STATE_FILE" 2>/dev/null || echo 0)"
+  OFFSET="$(jq -r --arg m "$MONTH" 'if .offset_month==$m then (.offset_gb // 0) else 0 end' "$STATE_FILE" 2>/dev/null || echo 0)"
+else
+  PEAK=0
+  OFFSET=0
+fi
+[ -n "$PEAK" ] || PEAK=0
+[ -n "$OFFSET" ] || OFFSET=0
+
+BODY="$(jq -n \
+  --arg iface "$(echo $IFACES | tr ' ' ',')" \
+  --argjson rx "$RX" --argjson tx "$TX" \
+  --argjson offset "$OFFSET" --argjson peak "$PEAK" \
+  --arg month "$MONTH" \
+  '{iface:$iface, rx:$rx, tx:$tx, offset_gb:$offset, peak_gb:$peak, month:$month, vnstat_ok:true}')"
+
+# 不用 -f：4xx/5xx 也要把响应体读回来，否则「令牌失效」和「网络不通」
+# 在日志里长得一模一样，排查时只能靠猜。
+TMP="$(mktemp)"
+CODE="$(printf '%s' "$BODY" | curl -sS --max-time 25 -o "$TMP" -w '%{http_code}' -X POST \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "User-Agent: CDT-Probe/__CDT_VERSION__" \
+  --data-binary @- "$BASE/api/v1/probe/report" 2>/dev/null)" || CODE=000
+RESP="$(cat "$TMP" 2>/dev/null || echo "")"
+rm -f "$TMP"
+if [ "$CODE" != "200" ]; then
+  # 上报失败不写账本：账本只记「已经确认过的读数」，否则面板挂了几天，
+  # 恢复后账本记着一堆没送出去的值，取大时反而抬高判定。
+  echo "上报失败：HTTP $CODE ${RESP}" >&2
+  exit 1
+fi
+
+OK="$(printf '%s' "$RESP" | jq -r '.ok // false' 2>/dev/null || echo false)"
+if [ "$OK" = "true" ]; then
+  # 账本记的是**不含修正值**的那份（base_gb）：服务端已经把单位折算和计费口径
+  # （出方向 / 出入取大）算好了，本地再算一遍只会出现两套数字；记含修正的值
+  # 则会在下月 offset 归零时凭空掉下去。
+  NEWBASE="$(printf '%s' "$RESP" | jq -r '.base_gb // 0')"
+  NEWPEAK="$(awk -v a="$PEAK" -v b="$NEWBASE" 'BEGIN{print (b>a?b:a)}')"
+  jq -n --arg m "$MONTH" --argjson p "$NEWPEAK" --argjson o "$OFFSET" \
+    --arg om "$([ "$(awk -v o="$OFFSET" 'BEGIN{print (o>0?1:0)}')" = "1" ] && echo "$MONTH" || echo "")" \
+    --argjson t "$(date +%s)" \
+    '{month:$m, peak_gb:$p, offset_gb:$o, offset_month:$om, peak_at:$t}' > "$STATE_FILE"
+  echo "探针 $(printf '%s' "$RESP" | jq -r '.probe_gb') GB · API $(printf '%s' "$RESP" | jq -r '.api_gb') GB · 判定 $(printf '%s' "$RESP" | jq -r '.used_gb') GB"
+  exit 0
+fi
+
+if [ "$(printf '%s' "$RESP" | jq -r '.throttled // false')" = "true" ]; then
+  echo "距上次上报太近，已跳过" >&2
+  exit 0
+fi
+echo "面板未接受本次上报：$(printf '%s' "$RESP" | jq -r '.reason // "未知"')" >&2
+exit 1
+SH
+chmod 755 "$LIB_DIR/report.sh"
+
+# --------------------------------------------------------------------------
+# 定时任务
+# --------------------------------------------------------------------------
+case "$INIT" in
+  systemd)
+    cat > "/etc/systemd/system/$SERVICE.service" <<EOF
+[Unit]
+Description=CDT-Management traffic probe (vnstat)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=CDT_PROBE_VERSION=$CDT_VERSION
+ExecStart=/bin/sh $LIB_DIR/report.sh
+# 面板临时不可达时不要把这次失败拖成高频重试，等下一个周期就好
+TimeoutStartSec=90
+EOF
+    cat > "/etc/systemd/system/$SERVICE.timer" <<EOF
+[Unit]
+Description=CDT-Management traffic probe timer
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=${INTERVAL}s
+AccuracySec=30s
+Unit=$SERVICE.service
+
+[Install]
+WantedBy=timers.target
+EOF
+    systemctl daemon-reload >/dev/null 2>&1
+    systemctl enable --now "$SERVICE.timer" >/dev/null 2>&1 || die "定时器启动失败"
+    ok "每 ${INTERVAL} 秒上报一次（systemd timer）"
+    ;;
+  *)
+    MIN=$((INTERVAL / 60))
+    [ "$MIN" -ge 1 ] || MIN=1
+    LINE="*/$MIN * * * * /bin/sh $LIB_DIR/report.sh >/dev/null 2>&1 $CRON_TAG"
+    cron_remove
+    if [ -d /etc/cron.d ]; then
+      printf 'SHELL=/bin/sh\n%s\n' "$LINE" > /etc/cron.d/cdt-probe
+      chmod 644 /etc/cron.d/cdt-probe
+    else
+      # Alpine / busybox：crond 读 /etc/crontabs/root
+      mkdir -p /etc/crontabs
+      printf '%s\n' "$LINE" >> /etc/crontabs/root
+      chmod 600 /etc/crontabs/root
+    fi
+    # crond 没跑的话定时任务等于没装，这里顺手拉起来并设成开机自启
+    if [ "$INIT" = openrc ]; then
+      rc-update add crond default >/dev/null 2>&1 || true
+      rc-service crond start >/dev/null 2>&1 || true
+    elif command -v crond >/dev/null 2>&1; then
+      crond >/dev/null 2>&1 || true
+    fi
+    ok "每 ${MIN} 分钟上报一次（cron）"
+    ;;
+esac
+
+# --------------------------------------------------------------------------
+# 首次上报 + 自检
+# --------------------------------------------------------------------------
+echo
+log "首次上报…"
+if /bin/sh "$LIB_DIR/report.sh"; then
+  ok "上报成功"
+else
+  warn "首次上报未成功，看日志：journalctl -u $SERVICE -n 30（systemd）/ logread（Alpine）"
+fi
+
+echo
+echo "  ── 当前状态 ──"
+log "实例：${LABEL:-未知}（${POOL_CN}，配额 ${QUOTA} GB）"
+log "网卡：$IFACE_CSV"
+log "口径：${MODE_LABEL}"
+if command -v vnstat >/dev/null 2>&1; then
+  for iface in $IFACES; do
+    line="$(vnstat -i "$iface" -m 2>/dev/null | tail -3 | head -1 | sed 's/^ *//')"
+    if [ -n "$line" ]; then log "vnstat -m（$iface）：$line"; fi
+  done
+  log "上面这行是 vnstat 自己报的数，和面板上显示的对一下：差三个数量级就是单位算错了"
+fi
+log "账本：$STATE_FILE"
+echo
+echo "  探针已就绪。面板上那条实例的流量会开始显示「API / vnstat」两个数，"
+echo "  判定值取两者较大的那个；vnstat 超过 15 分钟没上报就自动回退到纯 API。"

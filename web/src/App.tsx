@@ -975,6 +975,7 @@ export default function App() {
             setServerDialog({ open: false, server: null })
             void refreshAfterSave(message)
           }}
+          onChanged={() => void loadAll()}
         />
       )}
 

@@ -179,7 +179,8 @@ SERVER_COLUMNS = (
     "id, label, access_key_id, access_key_secret, region_id, site, instance_id, "
     "quota_gb, threshold_gb, remark, traffic_used, instance_status, stop_mode, stopped_mode, "
     "public_ip, traffic_checked_at, status_checked_at, monthly_cost, balance_amount, "
-    "billing_currency, billing_cycle, billing_updated_at, billing_error, created_at, sort_order"
+    "billing_currency, billing_cycle, billing_updated_at, billing_error, created_at, sort_order, "
+    "net_mode, probe_token_hash, probe_last_at, traffic_api_gb, traffic_probe_gb"
 )
 
 # 站点取值只有两个；其余一律归一到中国站，避免脏数据流到 endpoint 解析里
@@ -512,6 +513,8 @@ def update_server_runtime(
     server_id: int,
     *,
     traffic: float | None = None,
+    traffic_api: float | None = None,
+    traffic_probe: float | None = None,
     status: str | None = None,
     stopped_mode: str | None = None,
     public_ip: str | None = None,
@@ -522,6 +525,18 @@ def update_server_runtime(
         db.execute(
             "UPDATE servers SET traffic_used=?, traffic_checked_at=? WHERE id=?",
             (traffic, now, server_id),
+        )
+    # 两个原始读数分开存，只给界面展示用，不参与判定。
+    # traffic_api 只在真的读到值时写：CDT 接口偶尔返回空，写 NULL 会让卡片
+    # 那一行从「175.2」变成「未读取」，看起来像退步，其实只是这一轮没读上。
+    if traffic_api is not None:
+        db.execute(
+            "UPDATE servers SET traffic_api_gb=? WHERE id=?", (traffic_api, server_id)
+        )
+    if traffic_probe is not None:
+        db.execute(
+            "UPDATE servers SET traffic_probe_gb=? WHERE id=?",
+            (traffic_probe, server_id),
         )
     if status is not None:
         if public_ip:
@@ -568,7 +583,7 @@ def update_server_runtime(
             )
 
 
-def add_sample(server_id: int, used: float, status: str) -> None:
+def add_sample(server_id: int, used: float, status: str, source: str = "api") -> None:
     now = int(time.time())
     last = db.query_one(
         "SELECT used, ts FROM traffic_samples WHERE server_id=? ORDER BY ts DESC LIMIT 1",
@@ -577,8 +592,8 @@ def add_sample(server_id: int, used: float, status: str) -> None:
     if last is not None and now - last["ts"] < 600 and abs(last["used"] - used) < 0.001:
         return
     db.insert(
-        "INSERT INTO traffic_samples(server_id, ts, used, status) VALUES(?,?,?,?)",
-        (server_id, now, used, status),
+        "INSERT INTO traffic_samples(server_id, ts, used, status, source) VALUES(?,?,?,?,?)",
+        (server_id, now, used, status, source),
     )
 
 
@@ -599,10 +614,77 @@ def last_sample_ts(server_id: int) -> int:
 def list_samples(server_id: int, hours: int = 72) -> list[dict[str, Any]]:
     since = int(time.time()) - hours * 3600
     rows = db.query(
-        "SELECT ts, used, status FROM traffic_samples WHERE server_id=? AND ts>=? ORDER BY ts",
+        "SELECT ts, used, status, source FROM traffic_samples "
+        "WHERE server_id=? AND ts>=? ORDER BY ts",
         (server_id, since),
     )
     return [dict(row) for row in rows]
+
+
+# --------------------------------------------------------------------------
+# 流量探针（vnstat）
+# --------------------------------------------------------------------------
+
+def set_probe_token(server_id: int, token_hash: str) -> None:
+    """写入新令牌。换令牌不影响已生效的读数，只是旧脚本立刻失效。"""
+    db.execute(
+        "UPDATE servers SET probe_token_hash=? WHERE id=?", (token_hash, server_id)
+    )
+
+
+def set_net_mode(server_id: int, mode: str) -> None:
+    """改公网计费口径。只影响下一次上报的折算方式，历史读数不回算。"""
+    db.execute("UPDATE servers SET net_mode=? WHERE id=?", (mode, server_id))
+
+
+def clear_probe(server_id: int) -> None:
+    """停用探针：令牌、读数、时间戳一起清。
+
+    必须把 traffic_probe_gb 也清成 NULL —— 只清令牌的话，下一轮巡检还会
+    把那条旧读数当成「新鲜数据」取大，停用等于没停。
+    """
+    # traffic_used 顺手回落到最近一次的 API 值：不清的话，停用之后要等下一轮
+    # 巡检（最长一个同步间隔）卡片才降下来，用户会以为「停用没生效」。
+    db.execute(
+        "UPDATE servers SET probe_token_hash='', probe_last_at=0, traffic_probe_gb=NULL, "
+        "traffic_used = COALESCE(traffic_api_gb, traffic_used) WHERE id=?",
+        (server_id,),
+    )
+
+
+def server_by_probe_token(token_hash: str) -> dict[str, Any] | None:
+    """按令牌反查实例。空哈希一律不匹配，避免「没启用探针」被空串命中。"""
+    if not token_hash:
+        return None
+    row = db.query_one(
+        f"SELECT {SERVER_COLUMNS} FROM servers WHERE probe_token_hash=? LIMIT 1",
+        (token_hash,),
+    )
+    return dict(row) if row else None
+
+
+def record_probe(
+    server_id: int, probe_gb: float, now: int, used: float | None = None
+) -> None:
+    """落一次探针读数。只写探针那一列、时间戳，以及（可选的）判定值。
+
+    `traffic_checked_at` 故意不动：那个字段的意思是「API 什么时候读的」，
+    被上报线程刷成现在，会让「流量多久没更新」的判断失真。
+
+    `traffic_used` 由调用方算好传进来（`max(API, 探针)`）。这里不自己取大，
+    是为了让「判定值怎么来的」只有一处定义 —— 巡检和上报走同一个 merge()。
+    """
+    if used is None:
+        db.execute(
+            "UPDATE servers SET traffic_probe_gb=?, probe_last_at=? WHERE id=?",
+            (probe_gb, now, server_id),
+        )
+        return
+    db.execute(
+        "UPDATE servers SET traffic_probe_gb=?, probe_last_at=?, traffic_used=? "
+        "WHERE id=?",
+        (probe_gb, now, used, server_id),
+    )
 
 
 def latest_samples(server_id: int) -> dict[str, Any] | None:
