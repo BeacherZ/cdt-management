@@ -39,9 +39,9 @@ log = logging.getLogger("cdt-management.probe")
 # CDT 免费额度按北京时间自然月重置，与面板时区解耦（见模块注释）。
 CDT_TZ = ZoneInfo("Asia/Shanghai")
 
-# 探针读数超过这么久没更新就不再参与取大。脚本 5 分钟上报一次，
-# 留三次余量：丢一次包、重启一次不至于立刻掉出保护。
-STALE_AFTER = 15 * 60
+# 探针读数超过这么久没更新就不再参与取大。脚本 1 分钟上报一次，
+# 留五次余量：丢一两次包、重启一次不至于立刻掉出保护。
+STALE_AFTER = 5 * 60
 
 # 公网计费口径。注意别写成「计费方式」—— 项目一直宣称「只看用量、不看计费方式」，
 # 这里区分的是**流量怎么算**（出方向 / 出入取大），不是按量还是包年包月。
@@ -154,7 +154,7 @@ def api_side(server: dict[str, Any]) -> float | None:
 
 
 def current(server: dict[str, Any], now: float | None = None) -> float | None:
-    """这台机器当前可用的探针值；没启用、过期、没读过都返回 None。"""
+    """这台机器当前可用的探针值；没启用、过期、跨月、没读过都返回 None。"""
     try:
         last = int(server.get("probe_last_at") or 0)
     except (TypeError, ValueError):
@@ -163,6 +163,12 @@ def current(server: dict[str, Any], now: float | None = None) -> float | None:
         return None
     stamp = now if now is not None else time.time()
     if stamp - last > STALE_AFTER:
+        return None
+    # 跨月：月初到脚本下一次上报之间（最多一个上报周期），库里还是上个月的
+    # 读数，而 probe_last_at 看着「几十秒前」、完全新鲜。上月 190 GB 配上月初
+    # API 的 0.2 GB，取大会直接判成超限、把一台好好的机器停掉。
+    # 账期不一致时一律不用，回退纯 API。
+    if cdt_month(stamp) != cdt_month(last):
         return None
     value = server.get("traffic_probe_gb")
     if value is None:

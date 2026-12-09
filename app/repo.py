@@ -180,7 +180,7 @@ SERVER_COLUMNS = (
     "quota_gb, threshold_gb, remark, traffic_used, instance_status, stop_mode, stopped_mode, "
     "public_ip, traffic_checked_at, status_checked_at, monthly_cost, balance_amount, "
     "billing_currency, billing_cycle, billing_updated_at, billing_error, created_at, sort_order, "
-    "net_mode, probe_token_hash, probe_last_at, traffic_api_gb, traffic_probe_gb"
+    "net_mode, probe_token_hash, probe_token, probe_last_at, traffic_api_gb, traffic_probe_gb"
 )
 
 # 站点取值只有两个；其余一律归一到中国站，避免脏数据流到 endpoint 解析里
@@ -625,10 +625,15 @@ def list_samples(server_id: int, hours: int = 72) -> list[dict[str, Any]]:
 # 流量探针（vnstat）
 # --------------------------------------------------------------------------
 
-def set_probe_token(server_id: int, token_hash: str) -> None:
-    """写入新令牌。换令牌不影响已生效的读数，只是旧脚本立刻失效。"""
+def set_probe_token(server_id: int, token_hash: str, token: str = "") -> None:
+    """写入新令牌。换令牌不影响已生效的读数，只是旧脚本立刻失效。
+
+    明文一起存：用户重装系统 / 换机器后要能在界面上再复制一次安装命令，
+    每次重置令牌才能拿到命令太折腾。这个令牌只能给这一台实例上报读数。
+    """
     db.execute(
-        "UPDATE servers SET probe_token_hash=? WHERE id=?", (token_hash, server_id)
+        "UPDATE servers SET probe_token_hash=?, probe_token=? WHERE id=?",
+        (token_hash, token, server_id),
     )
 
 
@@ -646,7 +651,8 @@ def clear_probe(server_id: int) -> None:
     # traffic_used 顺手回落到最近一次的 API 值：不清的话，停用之后要等下一轮
     # 巡检（最长一个同步间隔）卡片才降下来，用户会以为「停用没生效」。
     db.execute(
-        "UPDATE servers SET probe_token_hash='', probe_last_at=0, traffic_probe_gb=NULL, "
+        "UPDATE servers SET probe_token_hash='', probe_token='', probe_last_at=0, "
+        "traffic_probe_gb=NULL, "
         "traffic_used = COALESCE(traffic_api_gb, traffic_used) WHERE id=?",
         (server_id,),
     )

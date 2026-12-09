@@ -352,9 +352,12 @@ def require_csrf(request: Request) -> None:
 # 流量探针（vnstat）：令牌鉴权与地址拼装
 # --------------------------------------------------------------------------
 
-# 脚本每 5 分钟上报一次。写进 /probe/config 的回执里，脚本按这个值装 timer，
+# 脚本每 60 秒上报一次。写进 /probe/config 的回执里，脚本按这个值装 timer，
 # 以后想调节奏只改服务端，不用让所有人重装。
-PROBE_REPORT_INTERVAL = 300
+# 为什么是 60 秒：面板巡检本身最快 30 秒一轮（CDT_RECONCILE_INTERVAL），
+# 上报再密也只是把读数堆在库里，判定不会更快。60 秒与默认巡检周期对齐，
+# 2 Gbps 满速下每轮最多多跑 15 GB，配合阈值能留出反应时间。
+PROBE_REPORT_INTERVAL = 60
 # 同一台机器两次上报的最小间隔。脚本被手动多跑几次、或者用户装了两遍，
 # 都不至于把库刷成高频写入。只对「读数完全没变」的重复上报生效 ——
 # 读数变了就该落库，否则手动排障时打一次接口看不到任何反应。
@@ -401,15 +404,13 @@ def _probe_base(request: Request) -> str:
     return f"{proto or 'http'}://{host}"
 
 
-def _probe_command(request: Request, token: str) -> str:
+def _probe_command(request: Request, token: str, uninstall: bool = False) -> str:
     """给用户复制的一行命令。令牌放请求头：反代 access log 默认记 URL 不记 header。"""
     base = _probe_base(request)
     if not base:
         return ""
-    return (
-        f'curl -fsSL -H "Authorization: Bearer {token}" '
-        f"{base}/api/v1/probe/install.sh | sudo sh"
-    )
+    tail = " | sudo sh -s -- --uninstall" if uninstall else " | sudo sh"
+    return f'curl -fsSL -H "Authorization: Bearer {token}" {base}/api/v1/probe/install.sh{tail}'
 
 
 def _error(status: int, code: str, message: str) -> JSONResponse:
@@ -989,12 +990,31 @@ def register(app: FastAPI) -> None:
         if server is None:
             raise HTTPException(status_code=404, detail="实例不存在")
         raw, hashed = probe.make_token()
-        repo.set_probe_token(server_id, hashed)
-        # 明文只在这里出现一次，库里只留 sha256。丢了就重新生成，不提供找回。
+        repo.set_probe_token(server_id, hashed, raw)
+        # 明文入库：安装命令要能随时重新复制（重装系统、换机器都不用重置令牌）。
         return {
             "token": raw,
             "command": _probe_command(request, raw),
+            "uninstall_command": _probe_command(request, raw, uninstall=True),
             "net_mode": probe.normalize_net_mode(server.get("net_mode")),
+        }
+
+    @app.get("/api/v1/servers/{server_id}/probe-command")
+    def probe_command(request: Request, server_id: int, user: str = Depends(require_admin)):  # noqa: ANN202, ARG001
+        """重新取安装 / 卸载命令。命令里的面板地址跟当前反代设置走，所以要现算。"""
+        server = repo.get_server(server_id)
+        if server is None:
+            raise HTTPException(status_code=404, detail="实例不存在")
+        token = str(server.get("probe_token") or "")
+        if not token:
+            # 老库升上来只有哈希、没有明文：只能重置令牌，界面上直说。
+            return {"enabled": False, "install": "", "uninstall": "", "token_missing": True}
+        return {
+            "enabled": True,
+            "install": _probe_command(request, token),
+            "uninstall": _probe_command(request, token, uninstall=True),
+            "interval": PROBE_REPORT_INTERVAL,
+            "token_missing": False,
         }
 
     @app.delete("/api/v1/servers/{server_id}/probe-token")

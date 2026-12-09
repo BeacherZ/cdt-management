@@ -382,6 +382,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
             # 老库升级上来行为与升级前逐字节一致。
             "net_mode": "TEXT NOT NULL DEFAULT 'eip'",
             "probe_token_hash": "TEXT NOT NULL DEFAULT ''",
+            # 令牌明文：只用来在实例设置里重新显示安装命令（用户重装系统后要能再复制一次）。
+            # 权限只有「给这一台实例上报读数」，比 AccessKey 低得多，且读取需要管理员登录态。
+            "probe_token": "TEXT NOT NULL DEFAULT ''",
             "probe_last_at": "INTEGER NOT NULL DEFAULT 0",
             "traffic_api_gb": "REAL",
             "traffic_probe_gb": "REAL",

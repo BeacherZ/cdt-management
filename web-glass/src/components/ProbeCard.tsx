@@ -1,6 +1,6 @@
-import { useId, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { Check, ChevronDown, Copy, LoaderCircle, Radar, TriangleAlert } from 'lucide-react'
-import { del, post } from '../api'
+import { api, del, post } from '../api'
 import type { NetMode, Server } from '../types'
 import { monthDayTimeText } from '../time'
 import { Segmented } from './ui'
@@ -14,9 +14,11 @@ const NET_MODE_OPTIONS: { value: NetMode; label: string }[] = [
 const STATE_TEXT: Record<string, string> = {
   disabled: '未启用',
   pending: '等待首次上报',
-  stale: '已过期（超过 15 分钟没上报）',
+  stale: '已过期（5 分钟没上报）',
   active: '已生效',
 }
+
+type Commands = { install: string; uninstall: string }
 
 /**
  * 实例设置里的「高级选项 · 流量探针」。
@@ -46,14 +48,41 @@ export default function ProbeCard({
   const bodyId = useId()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [command, setCommand] = useState('')
-  const [copied, setCopied] = useState(false)
+  // 安装命令和卸载命令都常显：重装系统、换机器之后要能再复制一次，
+  // 所以令牌明文入库，展开这块时现取命令（地址跟着反代设置走）。
+  const [commands, setCommands] = useState<Commands>({ install: '', uninstall: '' })
+  const [copied, setCopied] = useState<'install' | 'uninstall' | ''>('')
 
   const probe = server.probe
   const enabled = localEnabled ?? probe?.enabled ?? false
   const remoteState = probe?.state ?? 'disabled'
   const state = enabled && remoteState === 'disabled' ? 'pending' : remoteState
   const netMode: NetMode = localMode ?? probe?.net_mode ?? 'eip'
+
+  useEffect(() => {
+    if (!open || !enabled) return
+    let alive = true
+    void (async () => {
+      try {
+        const data = await api<{
+          install: string
+          uninstall: string
+          token_missing?: boolean
+        }>(`/api/v1/servers/${server.id}/probe-command`)
+        if (!alive) return
+        if (data.token_missing) {
+          // 老版本只存了哈希，明文找不回来：直接说清楚，别让人对着空白发呆
+          setError('这台实例的令牌是旧版本生成的，点「重置令牌」生成一条新命令')
+        }
+        setCommands({ install: data.install || '', uninstall: data.uninstall || '' })
+      } catch {
+        // 取不到就保持原样：generate() 的返回值里也带命令，不挡主流程
+      }
+    })()
+    return () => {
+      alive = false
+    }
+  }, [open, enabled, server.id])
 
   async function run(fn: () => Promise<void>) {
     setBusy(true)
@@ -69,11 +98,11 @@ export default function ProbeCard({
 
   function generate() {
     void run(async () => {
-      const data = await post<{ token: string; command: string }>(
+      const data = await post<{ token: string; command: string; uninstall_command: string }>(
         `/api/v1/servers/${server.id}/probe-token`,
       )
-      setCommand(data.command)
-      setCopied(false)
+      setCommands({ install: data.command, uninstall: data.uninstall_command || '' })
+      setCopied('')
       setLocalEnabled(true)
       onChanged?.()
     })
@@ -82,30 +111,55 @@ export default function ProbeCard({
   function disable() {
     void run(async () => {
       await del(`/api/v1/servers/${server.id}/probe-token`)
-      setCommand('')
+      setCommands({ install: '', uninstall: '' })
       setLocalEnabled(false)
       onChanged?.()
     })
   }
 
   function changeMode(next: NetMode) {
-    void run(async () => {
-      await post(`/api/v1/servers/${server.id}/net-mode`, { net_mode: next })
-      setLocalMode(next)
-      onChanged?.()
-    })
+    // 切口径只是改服务端一个字段，不涉及令牌和命令，所以不进 run()：
+    // 进了 busy 会让下面两个按钮 disabled 一下，看着像整块重载（闪一下）。
+    // 先乐观更新，失败再回滚到服务端的值。
+    setLocalMode(next)
+    setError('')
+    void (async () => {
+      try {
+        await post(`/api/v1/servers/${server.id}/net-mode`, { net_mode: next })
+        onChanged?.()
+      } catch (err) {
+        setLocalMode(null)
+        setError(err instanceof Error ? err.message : '保存计费口径失败')
+      }
+    })()
   }
 
-  async function copy() {
-    if (!command) return
+  async function copy(text: string, which: 'install' | 'uninstall') {
+    if (!text) return
     try {
-      await navigator.clipboard.writeText(command)
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 2000)
+      await navigator.clipboard.writeText(text)
+      setCopied(which)
+      window.setTimeout(() => setCopied(''), 2000)
     } catch {
       // http 环境（非 localhost）拿不到 clipboard API，退回到手选复制
       setError('浏览器不允许自动复制，请手动选中命令复制')
     }
+  }
+
+  function commandBlock(title: string, text: string, which: 'install' | 'uninstall') {
+    if (!text) return null
+    return (
+      <div className="probe-command">
+        <div className="probe-command-head">
+          <span>{title}</span>
+          <button type="button" className="btn ghost sm" onClick={() => copy(text, which)}>
+            {copied === which ? <Check size={12} /> : <Copy size={12} />}
+            {copied === which ? '已复制' : '复制'}
+          </button>
+        </div>
+        <code className="probe-command-text">{text}</code>
+      </div>
+    )
   }
 
   return (
@@ -126,10 +180,20 @@ export default function ProbeCard({
       {open && (
         <div className="probe-body" id={bodyId}>
           <div className="hint">
-            默认按阿里云接口的池合计判定，开箱即用。想更实时可以在这台机器上装
-            vnstat 探针：判定值取「接口值」与「探针值」中较大的那个，探针只能让
-            保护更早触发，不会更晚。不装不影响任何现有功能。
+            {/* 整段写成单个字符串：JSX 多行中文会被折成一个空格，读起来像多打了一个空格 */}
+            {'装 vnstat 探针后每 1 分钟上报一次，判定值取接口值与探针值中较大者 —— 只让保护更早，不会更晚。不装不影响现有功能。'}
           </div>
+
+          {enabled && (
+            <div className="probe-status">
+              <span>
+                最近上报：{probe?.last_at ? monthDayTimeText(probe.last_at) : '还没上报过'}
+              </span>
+              {probe?.probe_gb !== null && probe?.probe_gb !== undefined && (
+                <span>探针读数：{probe.probe_gb.toFixed(2)} GB</span>
+              )}
+            </div>
+          )}
 
           <div className="field">
             <label>公网计费口径</label>
@@ -141,34 +205,23 @@ export default function ProbeCard({
               }}
             />
             <div className="hint">
-              弹性公网 IP 按使用流量只计出方向；共享带宽按主流量计入方向与出方向中较大的
-              那个。只影响探针怎么折算，不影响阿里云那边的实际计费。
+              {'弹性公网 IP 只计出方向；共享带宽取出入较大者。请按实例后台设置选择口径。'}
             </div>
           </div>
 
           {enabled ? (
             <>
-              <div className="probe-status">
-                <span>
-                  最近上报：{probe?.last_at ? monthDayTimeText(probe.last_at) : '还没上报过'}
-                </span>
-                {probe?.probe_gb !== null && probe?.probe_gb !== undefined && (
-                  <span>探针读数：{probe.probe_gb.toFixed(2)} GB</span>
-                )}
-              </div>
-
               <div className="probe-actions">
                 <button type="button" className="btn" onClick={generate} disabled={busy}>
                   {busy ? <LoaderCircle size={13} className="spin" /> : null}
                   重置令牌
                 </button>
-                <button type="button" className="btn ghost" onClick={disable} disabled={busy}>
+                <button type="button" className="btn" onClick={disable} disabled={busy}>
                   停用探针
                 </button>
               </div>
               <div className="hint">
-                重置令牌后，机器上的脚本会立刻失效，需要重新执行新命令；已上报的读数保留。
-                停用会清掉令牌和读数，判定马上回退到纯接口值。
+                {'重置后旧脚本立刻失效，需用新命令重跑。停用会清掉令牌和读数。'}
               </div>
             </>
           ) : (
@@ -180,21 +233,12 @@ export default function ProbeCard({
             </div>
           )}
 
-          {command && (
-            <div className="probe-command">
-              <div className="probe-command-head">
-                <span>在 SSH 里执行（只显示一次）</span>
-                <button type="button" className="btn ghost sm" onClick={copy}>
-                  {copied ? <Check size={12} /> : <Copy size={12} />}
-                  {copied ? '已复制' : '复制'}
-                </button>
-              </div>
-              <code className="probe-command-text">{command}</code>
-              <div className="hint">
-                命令里带着令牌，别贴到公开的地方。脚本会自动装 vnstat、按默认出口网卡统计、
-                每 5 分钟上报一次；Alpine（OpenRC）和 Debian/Ubuntu（systemd）都支持。
-                卸载加 <code>sh -s -- --uninstall</code>。
-              </div>
+          {commandBlock('安装 / 重装（SSH 执行）', commands.install, 'install')}
+          {commandBlock('卸载命令', commands.uninstall, 'uninstall')}
+
+          {commands.install && (
+            <div className="hint">
+              {'命令含令牌，别贴到公开的地方。安装时会问一次本机本月已用量（回车跳过）。重装系统后复制同一条重跑即可。'}
             </div>
           )}
 

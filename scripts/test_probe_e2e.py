@@ -1,5 +1,6 @@
 """探针功能端到端自检（跑在 8081 的测试实例上）。"""
 
+import datetime as dt
 import http.cookiejar
 import json
 import sqlite3
@@ -193,6 +194,29 @@ def main():
     status, data = call("/api/v1/servers")
     row = next(s for s in data["items"] if s["id"] == sid)
     check("过期标记", row["probe"]["state"] == "stale", row["probe"]["state"])
+
+    # 跨月：上月最后一次上报的读数不能参与本月判定。
+    # 月初到脚本下一次上报之间，probe_last_at 只是「几十秒前」、看着很新鲜，
+    # 但那条读数是上个月的；取大会把一台刚过 0 点的机器直接判成超限。
+    from zoneinfo import ZoneInfo
+
+    sh = ZoneInfo("Asia/Shanghai")
+    month_start = dt.datetime.now(sh).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    last_month = int((month_start - dt.timedelta(seconds=30)).timestamp())
+    conn = sqlite3.connect(DB)
+    conn.execute(
+        "UPDATE servers SET probe_last_at=?, traffic_probe_gb=190 WHERE id=?",
+        (last_month, sid),
+    )
+    conn.commit()
+    conn.close()
+    status, data = call("/api/v1/servers")
+    row = next(s for s in data["items"] if s["id"] == sid)
+    check(
+        "跨月读数不参与判定",
+        row["probe"]["state"] == "stale",
+        f"state={row['probe']['state']} probe={row['traffic_probe_gb']}",
+    )
 
     # 停用
     status, _ = call(f"/api/v1/servers/{sid}/probe-token", "DELETE")

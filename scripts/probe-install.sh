@@ -8,7 +8,7 @@
 #     curl -fsSL -H "Authorization: Bearer <令牌>" <面板地址>/api/v1/probe/install.sh | sudo sh
 #
 #   可选参数（接在 sh 后面）：
-#     sh -s -- --offset 12.5      本月已用量修正（GB），vnstat 从安装时刻才开始记账
+#     sh -s -- --offset 12.5      本月已用量修正（GB）；不填时安装过程会问一次
 #     sh -s -- --iface eth0,eth1  手动指定网卡，默认自动识别
 #     sh -s -- --reset            清掉本地账本重新累计
 #     sh -s -- --uninstall        卸载探针（不卸载 vnstat）
@@ -36,6 +36,7 @@ SERVICE=cdt-probe
 CRON_TAG="# cdt-probe (managed by CDT-Management)"
 
 OFFSET="0"
+OFFSET_SET=0
 IFACE_ARG=""
 DO_RESET=0
 DO_UNINSTALL=0
@@ -47,8 +48,8 @@ die()  { printf '  \033[31m✗\033[0m %s\n' "$*" >&2; exit 1; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --offset)    OFFSET="${2:-0}"; shift 2 ;;
-    --offset=*)  OFFSET="${1#*=}"; shift ;;
+    --offset)    OFFSET="${2:-0}"; OFFSET_SET=1; shift 2 ;;
+    --offset=*)  OFFSET="${1#*=}"; OFFSET_SET=1; shift ;;
     --iface)     IFACE_ARG="${2:-}"; shift 2 ;;
     --iface=*)   IFACE_ARG="${1#*=}"; shift ;;
     --reset)     DO_RESET=1; shift ;;
@@ -218,12 +219,68 @@ POOL="$(cfg_get pool)"
 QUOTA="$(cfg_get quota_gb)"
 MODE_LABEL="$(cfg_get net_mode_label)"
 INTERVAL="$(cfg_get interval)"
-[ -n "$INTERVAL" ] || INTERVAL=300
+[ -n "$INTERVAL" ] || INTERVAL=60
 [ -n "$QUOTA" ] || QUOTA=0
 
 if [ "$POOL" = "china" ]; then POOL_CN="国内池"; else POOL_CN="海外池"; fi
 log "实例：${LABEL:-未知}（$(cfg_get region_id)，${POOL_CN} ${QUOTA} GB/月）"
 log "口径：${MODE_LABEL}"
+
+# --------------------------------------------------------------------------
+# 本月已用量修正（可选，只在安装这一刻问）
+# --------------------------------------------------------------------------
+# 不放在面板的实例设置里：那里的值会被存下来，下个月还挂着一个上个月的数，
+# 很容易忘。安装时问一次，用一次就够。
+ask_offset() {
+  # curl | sh 时 stdin 是脚本本体，直接 read 会把后面的脚本文本读走。
+  # 所以只从 /dev/tty 读；没有终端（CI、非交互 ssh）就安静跳过。
+  if [ ! -c /dev/tty ] || ! exec 3</dev/tty 2>/dev/null; then
+    log "没有交互终端，跳过修正值（需要时加 --offset 12.5 重跑）"
+    return 0
+  fi
+  printf '\n' >&3
+  printf '  本机本月已用流量（GB，直接回车 = 0）\n' >&3
+  printf '  vnstat 从这一刻才开始记账，本月之前用掉的它不知道；填进来才不会低估。\n' >&3
+  tries=0
+  while [ "$tries" -lt 3 ]; do
+    printf '  > ' >&3
+    ans=""
+    IFS= read -r ans <&3 || ans=""
+    ans="$(printf '%s' "$ans" | tr -d ' \t\r')"
+    [ -n "$ans" ] || break
+    case "$ans" in
+      *[!0-9.]*) warn "要填数字，单位 GB，例如 12.5"; tries=$((tries + 1)); continue ;;
+    esac
+    over=0
+    if awk -v q="$QUOTA" 'BEGIN{exit !(q>0)}'; then
+      awk -v o="$ans" -v q="$QUOTA" 'BEGIN{exit !(o<=q)}' || over=1
+    fi
+    if [ "$over" -eq 1 ]; then
+      warn "${ans} GB 超过配额 ${QUOTA} GB，填本机本月已用量"
+      tries=$((tries + 1))
+      continue
+    fi
+    OFFSET="$ans"
+    break
+  done
+  exec 3<&-
+}
+
+if [ "$OFFSET_SET" -eq 0 ]; then
+  KEPT=""
+  if [ "$DO_RESET" -eq 0 ] && [ -f "$STATE_FILE" ]; then
+    # 本月已经填过就沿用，重装时不再追问第二遍
+    KEPT="$(jq -r --arg m "$(TZ=Asia/Shanghai date +%Y-%m)" \
+      'if .offset_month==$m and (.offset_gb // 0) > 0 then (.offset_gb | tostring) else "" end' \
+      "$STATE_FILE" 2>/dev/null || true)"
+  fi
+  if [ -n "$KEPT" ]; then
+    OFFSET="$KEPT"
+    ok "沿用本月已填的修正值：${OFFSET} GB"
+  else
+    ask_offset
+  fi
+fi
 
 # 修正值必须是数字，且不能超过配额：单机用量不可能超过整包额度，超了就是填错了。
 # 两件事分开校验 —— 混在一起报「超过配额」会把人带偏。
@@ -257,9 +314,21 @@ if [ ! -f "$STATE_FILE" ]; then
   MONTH="$(TZ=Asia/Shanghai date +%Y-%m)"
   jq -n --arg m "$MONTH" --argjson o "$OFFSET" \
     '{month:$m, peak_gb:0, offset_gb:$o, offset_month:$m, peak_at:0}' > "$STATE_FILE"
-  if awk -v o="$OFFSET" 'BEGIN{exit !(o>0)}'; then
-    ok "本月已用修正：${OFFSET} GB（只在本月生效，跨月自动失效）"
+elif awk -v o="$OFFSET" 'BEGIN{exit !(o>0)}'; then
+  # 账本已存在（重装、或改了 --offset 重跑）：本月修正值要写回去，
+  # 否则 report.sh 读到的还是上一次的值。跨月也照写 —— peak 由 report.sh
+  # 按月份自己归零，offset 跟 offset_month 走，这里只需要把月份改成当月。
+  MONTH="$(TZ=Asia/Shanghai date +%Y-%m)"
+  tmp_state="$(mktemp)"
+  if jq --arg m "$MONTH" --argjson o "$OFFSET" \
+      '.offset_gb=$o | .offset_month=$m' "$STATE_FILE" > "$tmp_state" 2>/dev/null; then
+    mv "$tmp_state" "$STATE_FILE"
+  else
+    rm -f "$tmp_state"
   fi
+fi
+if awk -v o="$OFFSET" 'BEGIN{exit !(o>0)}'; then
+  ok "本月已用修正：${OFFSET} GB（只在本月生效，跨月自动失效）"
 fi
 
 # --------------------------------------------------------------------------
@@ -316,7 +385,7 @@ done
 
 if [ "$SEEN" -eq 0 ]; then
   # vnstat 还没攒够第一个统计周期，或者服务没在跑。报上去会污染读数，
-  # 直接跳过：面板那边 15 分钟没更新就自动回退纯 API，不会误停。
+  # 直接跳过：面板那边 5 分钟没更新就自动回退纯 API，不会误停。
   echo "vnstat 暂时没有本月数据，跳过本次上报" >&2
   exit 0
 fi
@@ -466,4 +535,4 @@ fi
 log "账本：$STATE_FILE"
 echo
 echo "  探针已就绪。面板上那条实例的流量会开始显示「API / vnstat」两个数，"
-echo "  判定值取两者较大的那个；vnstat 超过 15 分钟没上报就自动回退到纯 API。"
+echo "  判定值取两者较大的那个；vnstat 超过 5 分钟没上报就自动回退到纯 API。"

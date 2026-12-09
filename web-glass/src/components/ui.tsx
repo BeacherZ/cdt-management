@@ -139,8 +139,11 @@ export function Ring({
   const circumference = 2 * Math.PI * radius
   // 实例环健康度三档：直接复用流量进度条那套渐变，避免再用 --amber 那种暗土黄。
   // 用唯一 id 定义 SVG 渐变，多张卡同时渲染时不会串色。
+  // 绿色一档必须走 CSS 变量（--run-1/--run-2），否则写死的 #52cf85/#1fb85d
+  // 会把主题换色挡在门外：概览页「联合换班」圆环就一直是那口老绿。
+  // 变量写在 style 里而不是 stopColor 属性上——SVG 展示属性不解析 var()。
   const healthStops: Record<string, [string, string]> = {
-    'health-good': ['#52cf85', '#1fb85d'],
+    'health-good': ['var(--run-1)', 'var(--run-2)'],
     'health-warn': ['#ffd24a', '#f5b301'],
     'health-bad': ['#ff8a7a', '#e5484d'],
   }
@@ -152,8 +155,8 @@ export function Ring({
         {stops && (
           <defs>
             <linearGradient id={gradientId} x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0%" stopColor={stops[0]} />
-              <stop offset="100%" stopColor={stops[1]} />
+              <stop offset="0%" style={{ stopColor: stops[0] }} />
+              <stop offset="100%" style={{ stopColor: stops[1] }} />
             </linearGradient>
           </defs>
         )}
@@ -267,7 +270,7 @@ export function Meter({
   const probeText =
     probe === null || probe === undefined
       ? ''
-      : `（API ${api === null || api === undefined ? '—' : api.toFixed(1)} · vnstat ${probe.toFixed(1)}${probeStale ? ' · 已过期' : ''}）`
+      : `（api ${api === null || api === undefined ? '—' : api.toFixed(1)} / vnstat ${probe.toFixed(1)}${probeStale ? ' · 已过期' : ''}）`
   // 紧凑模式是概览表格那种一百来像素宽的列，括号塞进去只会被截断，
   // 所以那里不画，改成并进悬停提示 —— 细节留给实例卡片。
   const labelTitle =
