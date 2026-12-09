@@ -394,8 +394,9 @@ cat > "$LIB_DIR/report.sh" <<'SH'
 # 把 vnstat 的本月读数上报给面板。由面板下发的安装脚本写入，不要手改。
 #
 # 三条容易出错的地方，这里都按最保守的方式处理：
-# 1. 单位：vnstat --json 的 rx/tx 是 KiB，不是字节。少乘 1024 会让数字差三个
-#    数量级，面板的护栏会直接丢弃（不误停，但探针等于白装）。
+# 1. 单位：vnstat 2.x 的 --json 是**字节**（1.x 才是 KiB），按根节点的
+#    jsonversion 区分：2 原样用，1 乘 1024。这里踩过坑 —— 2.x 上又乘了
+#    1024，读数大 1024 倍，护栏直接丢弃，探针等于白装。
 # 2. 记账起点：vnstat 从安装那一刻才开始累计，当月之前的量它不知道。所以本地
 #    记一本 peak 账本：读数只增不减，库被删 / 重装后也不会掉回 0。
 # 3. 月份：按北京时间翻月。面板会校验上报的月份，对不上整条丢弃 ——
@@ -423,18 +424,20 @@ for iface in $IFACES; do
   raw="$(vnstat --json -i "$iface" 2>/dev/null || true)"
   [ -n "$raw" ] || continue
   pair="$(printf '%s' "$raw" | jq -r '
-    (if (.interfaces // [] | length) > 0
-     then [ (.interfaces // [])[] | (.traffic.month // [])[] ]
-     else ((.traffic.month // .traffic.months) // [])
-     end) as $m
+    (if ((.jsonversion // "2") | tostring) == "1" then 1024 else 1 end) as $mul
+    | (.interfaces // .interface // []) as $ifs
+    | (if ($ifs | length) > 0
+       then [ $ifs[] | (.traffic.month // [])[] ]
+       else ((.traffic.month // .traffic.months) // [])
+       end) as $m
     | if ($m | length) == 0 then empty
-      else ($m | last | "\(.rx // 0) \(.tx // 0)") end
+      else ($m | last | "\(((.rx // 0) * $mul) | floor) \(((.tx // 0) * $mul) | floor)") end
   ' 2>/dev/null || true)"
   [ -n "$pair" ] || continue
   r="$(echo "$pair" | awk '{print $1}')"
   t="$(echo "$pair" | awk '{print $2}')"
-  RX=$((RX + r * 1024))
-  TX=$((TX + t * 1024))
+  RX=$((RX + r))
+  TX=$((TX + t))
   SEEN=$((SEEN + 1))
 done
 
