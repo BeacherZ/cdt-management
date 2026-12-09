@@ -264,6 +264,7 @@ def main():
     check("脚本支持 Alpine", "openrc" in text and "apk" in text, "")
     check("脚本按 crond 实现选位置", "/etc/crontabs" in text and "/etc/cron.d/cdt-probe" in text, "")
     check("脚本记录 vnstat 归属", "own_vnstat" in text, "")
+    check("脚本按总量折算补差", "OFFSET_IS_TOTAL" in text and "offset_kind" in text, "")
     check("脚本用 sh 不用 bash", text.splitlines()[0].strip() == "#!/bin/sh")
 
     # 收尾：把令牌删掉，这套自检才能反复跑 —— 否则下次开头的「默认未启用」必挂

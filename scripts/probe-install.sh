@@ -8,7 +8,8 @@
 #     curl -fsSL -H "Authorization: Bearer <令牌>" <面板地址>/api/v1/probe/install.sh | sudo sh
 #
 #   可选参数（接在 sh 后面）：
-#     sh -s -- --offset 12.5      本月已用量修正（GB）；不填时安装过程会问一次
+#     sh -s -- --offset 12.5      本月已用总量（GB，填面板上显示的总量即可，
+#                                 脚本会自动扣掉 vnstat 已经记到的那部分）；不填时安装过程会问一次
 #     sh -s -- --iface eth0,eth1  手动指定网卡，默认自动识别
 #     sh -s -- --reset            清掉本地账本重新累计
 #     sh -s -- --save-interval 1  把 vnstat 落库间隔调成 N 分钟（默认 1，0 = 不改）
@@ -44,6 +45,10 @@ CRON_TAG="# cdt-probe (managed by CDT-Management)"
 
 OFFSET="0"
 OFFSET_SET=0
+# 本次填进来的 OFFSET 是「本月已用总量」还是已经折好的差额：
+# 总量（命令行 --offset、交互输入）= 1，落盘前要扣掉 vnstat 已记的部分；
+# 直接回车保留旧值 = 0，账本里本来就是差额，不能再扣一次。
+OFFSET_IS_TOTAL=0
 IFACE_ARG=""
 DO_RESET=0
 DO_UNINSTALL=0
@@ -56,6 +61,8 @@ log()  { printf '  %s\n' "$*"; }
 ok()   { printf '  \033[32m✓\033[0m %s\n' "$*"; }
 warn() { printf '  \033[33m!\033[0m %s\n' "$*" >&2; }
 die()  { printf '  \033[31m✗\033[0m %s\n' "$*" >&2; exit 1; }
+# 字节 → GiB 两位小数。与面板同一口径（1024³），不是 1000³。
+gb_of() { awk -v b="${1:-0}" 'BEGIN{printf "%.2f", b / 1073741824}'; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -63,8 +70,8 @@ while [ $# -gt 0 ]; do
       # 缺值时不能直接 shift 2：dash/ash 会报 shift count out of range，
       # 被 set -e 带走，屏幕上只有一句 shell 报错，用户不知道该怎么填。
       [ $# -ge 2 ] || die "--offset 需要一个数字（GB），例如 --offset 12.5"
-      OFFSET="$2"; OFFSET_SET=1; shift 2 ;;
-    --offset=*)  OFFSET="${1#*=}"; OFFSET_SET=1; shift ;;
+      OFFSET="$2"; OFFSET_SET=1; OFFSET_IS_TOTAL=1; shift 2 ;;
+    --offset=*)  OFFSET="${1#*=}"; OFFSET_SET=1; OFFSET_IS_TOTAL=1; shift ;;
     --iface)
       [ $# -ge 2 ] || die "--iface 需要一个网卡名，例如 --iface eth0"
       IFACE_ARG="$2"; shift 2 ;;
@@ -206,6 +213,20 @@ if [ "$DO_UNINSTALL" -eq 1 ]; then
   rm -rf "$STATE_DIR" "$LIB_DIR" /var/lib/cdt-probe
   ok "本地探针账本与令牌已清除（$STATE_DIR、/var/lib/cdt-probe）"
 
+  # 安装时给 vnstatd 加的 TZ 环境变量也要撤掉 —— 保留 vnstat 的情况下更不能留，
+  # 那会让别人的 vnstat 也按北京时间翻月。
+  VSVC_U="$(vnstat_service 2>/dev/null || true)"
+  if [ -n "$VSVC_U" ]; then
+    rm -f "/etc/systemd/system/${VSVC_U}.service.d/cdt-probe-tz.conf" 2>/dev/null || true
+    rmdir "/etc/systemd/system/${VSVC_U}.service.d" 2>/dev/null || true
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    if [ -f "/etc/conf.d/$VSVC_U" ] && grep -q '^export TZ=Asia/Shanghai$' "/etc/conf.d/$VSVC_U" 2>/dev/null; then
+      tmp_tz="$(mktemp)"
+      grep -v '^export TZ=Asia/Shanghai$' "/etc/conf.d/$VSVC_U" > "$tmp_tz" 2>/dev/null || true
+      cat "$tmp_tz" > "/etc/conf.d/$VSVC_U" && rm -f "$tmp_tz"
+    fi
+  fi
+
   # vnstat 是探针装进来的，卸载就一并带走；本机别处也在用就加 --keep-vnstat。
   # 安装前机器上就有 vnstat 的（own_vnstat=0）默认保留 —— 那不是我们的东西，
   # 连库一起删会把别人几个月的监控数据抹掉。
@@ -345,6 +366,52 @@ restart_vnstat() {
   esac
 }
 
+# --------------------------------------------------------------------------
+# vnstat 的翻月边界对齐到北京时间
+# --------------------------------------------------------------------------
+# vnstat 的 month / day 桶按**进程本地时区**滚动。系统时区是 UTC 时，它的「月」
+# 在北京时间 8:00 才清零，而 CDT 免费额度按北京时间 0 点重置 —— 月初那 8 小时里
+# 探针报的还是上个月的量，一台好机器可能刚装上就被判成超限。
+# vnstat 没有时区配置项，只能给守护进程加环境变量 TZ（vnstat 2.x 的 --utc 是反方向，
+# 帮不上忙）。改了之后历史桶不会重算，从下一个整点起按新时区归类。
+apply_vnstat_tz() {
+  if [ ! -f /usr/share/zoneinfo/Asia/Shanghai ]; then
+    warn "系统没有 tzdata，vnstat 只能按系统时区翻月（要 0 点对齐：apk add tzdata 后重跑）"
+    return 0
+  fi
+  [ -n "$VSVC" ] || return 0
+  case "$INIT" in
+    systemd)
+      command -v systemctl >/dev/null 2>&1 || return 0
+      d="/etc/systemd/system/${VSVC}.service.d"
+      mkdir -p "$d" 2>/dev/null || return 0
+      cat > "$d/cdt-probe-tz.conf" <<'EOF'
+# 由 CDT-Management 流量探针写入：让 vnstat 按北京时间翻月，
+# 与 CDT 免费额度（北京时间自然月）对齐。卸载探针时会删掉这个文件。
+[Service]
+Environment=TZ=Asia/Shanghai
+EOF
+      systemctl daemon-reload >/dev/null 2>&1 || true
+      restart_vnstat
+      ;;
+    openrc)
+      # Alpine 的服务脚本是否读 /etc/conf.d 视版本而定，先确认再动手
+      if [ -f "/etc/init.d/$VSVC" ] && grep -q 'conf\.d' "/etc/init.d/$VSVC" 2>/dev/null; then
+        conf="/etc/conf.d/$VSVC"
+        touch "$conf" 2>/dev/null || return 0
+        grep -q '^export TZ=Asia/Shanghai$' "$conf" 2>/dev/null \
+          || printf 'export TZ=Asia/Shanghai\n' >> "$conf"
+        restart_vnstat
+      else
+        log "OpenRC 的 vnstat 不读 /etc/conf.d，翻月跟随系统时区（要严格 0 点对齐请把系统时区设为 Asia/Shanghai）"
+        return 0
+      fi
+      ;;
+    *) return 0 ;;
+  esac
+  ok "vnstat 翻月已对齐北京时间（TZ=Asia/Shanghai），与面板口径一致"
+}
+
 apply_save_interval() {
   want="$1"
   if [ ! -f "$VNCONF" ]; then
@@ -378,6 +445,8 @@ apply_save_interval() {
     warn "改写 $VNCONF 失败，SaveInterval 保持 ${cur} 分钟"
   fi
 }
+
+apply_vnstat_tz
 
 if [ "$SAVE_INTERVAL" -gt 0 ]; then
   apply_save_interval "$SAVE_INTERVAL"
@@ -446,6 +515,53 @@ log "实例：${LABEL:-未知}（$(cfg_get region_id)，${POOL_CN} ${QUOTA} GB/�
 log "口径：${MODE_LABEL}"
 
 # --------------------------------------------------------------------------
+# 读一次 vnstat 本月读数：修正值要按它折算
+# --------------------------------------------------------------------------
+# 面板上给人填的是「本月已用总量」（和面板显示的数字对齐），而账本里存的必须是
+# 「vnstat 没记到的差额」—— 服务端算的是 probe = vnstat 值 + 账本 offset。
+# 存总量会把这部分算两遍：2026-12-09 实测填 1.52、vnstat 已记 0.22，面板显示 1.74。
+# 折算逻辑与下面 report.sh 里那段逐行对应（含 jsonversion 1/2 的单位差异、
+# 多网卡求和），改一处必须同步另一处。
+vnstat_month_bytes() {
+  _rx=0; _tx=0; _seen=0
+  for _if in $IFACES; do
+    _raw="$(vnstat --json -i "$_if" 2>/dev/null || true)"
+    [ -n "$_raw" ] || continue
+    _pair="$(printf '%s' "$_raw" | jq -r '
+      (if ((.jsonversion // "2") | tostring) == "1" then 1024 else 1 end) as $mul
+      | (.interfaces // .interface // []) as $ifs
+      | (if ($ifs | length) > 0
+         then [ $ifs[] | (.traffic.month // [])[] ]
+         else ((.traffic.month // .traffic.months) // [])
+         end) as $m
+      | if ($m | length) == 0 then empty
+        else ($m | last | "\(((.rx // 0) * $mul) | floor) \(((.tx // 0) * $mul) | floor)") end
+    ' 2>/dev/null || true)"
+    [ -n "$_pair" ] || continue
+    _rx=$((_rx + $(printf '%s' "$_pair" | awk '{print $1}')))
+    _tx=$((_tx + $(printf '%s' "$_pair" | awk '{print $2}')))
+    _seen=$((_seen + 1))
+  done
+  printf '%s %s %s\n' "$_rx" "$_tx" "$_seen"
+}
+
+V_RX=0; V_TX=0; V_SEEN=0
+# 用 read 而不是 set --：位置参数已经被上面的参数解析用完，再 set -- 会把它清空，
+# 以后谁在脚本后半段加一句 $@ 判断就会踩到坑。
+read -r V_RX V_TX V_SEEN <<EOF
+$(vnstat_month_bytes)
+EOF
+
+# 计费口径折算，与 app/probe.py 的 fold() 一致：
+# 共享带宽取入/出方向较大者，弹性公网 IP 只算出方向。
+NET_MODE="$(cfg_get net_mode)"
+[ -n "$NET_MODE" ] || NET_MODE=eip
+BASE_GB="$(awk -v m="$NET_MODE" -v rx="$V_RX" -v tx="$V_TX" 'BEGIN{
+  v = (m == "shared_bw") ? (rx > tx ? rx : tx) : tx
+  printf "%.2f", v / 1073741824
+}')"
+
+# --------------------------------------------------------------------------
 # 本月已用量修正（可选，只在安装这一刻问）
 # --------------------------------------------------------------------------
 # 不放在面板的实例设置里：那里的值会被存下来，下个月还挂着一个上个月的数，
@@ -486,8 +602,10 @@ ask() {
 }
 
 ask_offset() {
-  # $1：已安装时账本里本月的现值，回车即保留；首次安装传空，回车即 0
+  # $1：回车即保留的原值（账本里的**差额**，空 = 首次安装，回车不填）
+  # $2：展示用的「本月已用总量」= 差额 + vnstat 已记，只用于提示语
   cur="${1:-}"
+  cur_total="${2:-}"
   if ! pick_tty; then
     warn "没有可用的交互终端，跳过修正值（要填就重跑并加 --offset 12.5）"
     return 0
@@ -495,11 +613,11 @@ ask_offset() {
 
   say ""
   if [ -n "$cur" ] && [ "$cur" != "0" ]; then
-    say "  本机本月已用流量（GB，直接回车 = 保留当前值 ${cur}，填 0 = 取消修正值）"
+    say "  本机本月已用总量（GB，按面板显示填；直接回车 = 保留当前值 ${cur_total:-$cur}，填 0 = 取消修正值）"
   else
-    say "  本机本月已用流量（GB，直接回车 = 0）"
+    say "  本机本月已用总量（GB，按面板显示填；直接回车 = 不填）"
   fi
-  say "  vnstat 从这一刻才开始记账，本月之前用掉的它不知道；填进来才不会低估。"
+  say "  vnstat 已记 ${BASE_GB} GB，这里填总量就行，脚本会自动扣掉它、只补差额。"
   tries=0
   while [ "$tries" -lt 3 ]; do
     ask || break
@@ -521,6 +639,7 @@ ask_offset() {
       continue
     fi
     OFFSET="$ans"
+    OFFSET_IS_TOTAL=1
     break
   done
 }
@@ -547,23 +666,36 @@ if [ "$OFFSET_SET" -eq 0 ]; then
     KEPT="$(jq -r --arg m "$(month_bj)" \
       'if .offset_month==$m and (.offset_gb // 0) > 0 then (.offset_gb | tostring) else "" end' \
       "$STATE_FILE" 2>/dev/null || true)"
+    # 账本的语义版本：老版本存的是「本月已用总量」，新版存「差额」。
+    # 老账本没有这个字段，按 total 处理 —— 升级脚本后重跑一次，读数才不会继续虚高
+    # （用户填 1.52、vnstat 已记 0.22，老语义会算成 1.74）。
+    KEPT_KIND="$(jq -r --arg m "$(month_bj)" \
+      'if .offset_month==$m then (.offset_kind // "total") else "" end' \
+      "$STATE_FILE" 2>/dev/null || true)"
+    if [ -n "$KEPT" ] && [ "$KEPT_KIND" != "diff" ]; then
+      KEPT="$(awk -v t="$KEPT" -v b="$BASE_GB" 'BEGIN{v=t-b; if(v<0)v=0; printf "%.2f", v}')"
+      log "旧账本记的是总量，已按 vnstat ${BASE_GB} GB 折算成本月补差 ${KEPT} GB"
+    fi
   fi
   if [ "$INSTALLED" -eq 1 ]; then
     # 重跑安装脚本：已经装过，修正值沿用现行账本，只问一句要不要改。
     # 原来的做法是「本月填过就直接沿用、不追问」，用户想改只能自己记得加 --offset。
+    # 账本里存的是差额，展示给人看要换回「总量」，否则他看到 1.31 会以为没生效。
+    KEPT_TOTAL=""
     if [ -n "$KEPT" ]; then
-      ok "探针已安装，本月修正值 ${KEPT} GB"
+      KEPT_TOTAL="$(awk -v o="$KEPT" -v b="$BASE_GB" 'BEGIN{printf "%.2f", o + b}')"
+      ok "探针已安装，本月已用总量 ${KEPT_TOTAL} GB（vnstat 已记 ${BASE_GB}，账本补差 ${KEPT}）"
     else
       log "探针已安装，本月还没设修正值"
     fi
-    if ask_yes "是否修改本月已用流量修正值？（y = 修改，回车 = 保持现状）"; then
-      ask_offset "$KEPT" || true
+    if ask_yes "是否修改本月已用总量？（y = 修改，回车 = 保持现状）"; then
+      ask_offset "$KEPT" "$KEPT_TOTAL" || true
     elif [ -n "$KEPT" ]; then
       OFFSET="$KEPT"
     fi
   else
     # 首次安装：交互失败（终端被抢、写不进去）也只是拿不到修正值，绝不能中断安装
-    ask_offset || true
+    ask_offset "" "" || true
   fi
 fi
 
@@ -573,7 +705,27 @@ case "$OFFSET" in
   ''|*[!0-9.]*) die "修正值必须是数字（单位 GB），当前：$OFFSET" ;;
 esac
 if ! awk -v o="$OFFSET" -v q="$QUOTA" 'BEGIN{exit !(o<=q)}'; then
-  die "修正值 ${OFFSET} GB 超过配额 ${QUOTA} GB，请填本机当月已用量"
+  die "填的 ${OFFSET} GB 超过配额 ${QUOTA} GB，请填本机本月已用总量"
+fi
+
+# 填进来的若是「总量」，落盘前换成差额：服务端算的是 probe = vnstat 值 + offset，
+# 直接存总量会把 vnstat 已经记到的那部分算两遍（填 1.52 + vnstat 0.22 = 1.74）。
+# 填得比 vnstat 已记的还小（含填 0 想取消）→ 差额归 0，以 vnstat 读数为准。
+OFFSET_TOTAL="$OFFSET"
+if [ "$OFFSET_IS_TOTAL" -eq 1 ]; then
+  OFFSET="$(awk -v t="$OFFSET_TOTAL" -v b="$BASE_GB" 'BEGIN{
+    v = t - b
+    if (v < 0) v = 0
+    printf "%.2f", v
+  }')"
+  if awk -v v="$OFFSET" 'BEGIN{exit !(v>0)}'; then
+    log "本月已用总量 ${OFFSET_TOTAL} GB − vnstat 已记 ${BASE_GB} GB → 账本补差 ${OFFSET} GB"
+  else
+    log "填的总量 ${OFFSET_TOTAL} GB 不超过 vnstat 已记的 ${BASE_GB} GB，修正值按 0 处理"
+  fi
+else
+  # 回车保留的旧差值：总量要加回 vnstat 已记的部分，只用于下面的提示
+  OFFSET_TOTAL="$(awk -v o="$OFFSET" -v b="$BASE_GB" 'BEGIN{printf "%.2f", o + b}')"
 fi
 
 # --------------------------------------------------------------------------
@@ -618,7 +770,7 @@ if [ ! -f "$STATE_FILE" ]; then
   # 与面板的显示时区无关（面板时区是用户可改的）。
   MONTH="$(month_bj)"
   jq -n --arg m "$MONTH" --argjson o "$OFFSET" \
-    '{month:$m, peak_gb:0, offset_gb:$o, offset_month:$m, peak_at:0}' > "$STATE_FILE"
+    '{month:$m, peak_gb:0, offset_gb:$o, offset_month:$m, peak_at:0, offset_kind:"diff"}' > "$STATE_FILE"
 else
   # 账本已存在（重装、或改了 --offset 重跑）：本月修正值无条件写回。
   # 条件不能写成「OFFSET > 0」—— 用户想把修正值清掉时填的就是 0，按 >0 判断
@@ -628,14 +780,14 @@ else
   MONTH="$(month_bj)"
   tmp_state="$(mktemp)"
   if jq --arg m "$MONTH" --argjson o "$OFFSET" \
-      '.offset_gb=$o | .offset_month=$m' "$STATE_FILE" > "$tmp_state" 2>/dev/null; then
+      '.offset_gb=$o | .offset_month=$m | .offset_kind="diff"' "$STATE_FILE" > "$tmp_state" 2>/dev/null; then
     mv "$tmp_state" "$STATE_FILE"
   else
     rm -f "$tmp_state"
   fi
 fi
 if awk -v o="$OFFSET" 'BEGIN{exit !(o>0)}'; then
-  ok "本月已用修正：${OFFSET} GB（只在本月生效，跨月自动失效）"
+  ok "本月已用 ${OFFSET_TOTAL} GB = vnstat ${BASE_GB} + 补差 ${OFFSET}（只在本月生效，跨月自动失效）"
 fi
 
 # --------------------------------------------------------------------------
@@ -740,7 +892,7 @@ if [ "$SEEN" -eq 0 ]; then
   # 2. 之前已经报过 —— 没数据只能是 vnstat 挂了或库被清，这时候报修正值等于
   #    谎报「用量没涨」，直接跳过，5 分钟后面板自动回退纯 API。
   if [ "$PEAK" = "0" ] && awk -v o="$OFFSET" 'BEGIN{exit !(o>0)}'; then
-    echo "vnstat 还没攒到本月数据，先按修正值 ${OFFSET} GB 上报（累计从 0 起算）" >&2
+    echo "vnstat 还没攒到本月数据，先按账本补差 ${OFFSET} GB 上报（累计从 0 起算）" >&2
   else
     echo "vnstat 暂时没有本月数据，跳过本次上报" >&2
     exit 2
@@ -792,7 +944,7 @@ if [ "$OK" = "true" ]; then
   if jq -n --arg m "$MONTH" --argjson p "$NEWPEAK" --argjson o "$OFFSET" \
     --arg om "$([ "$(awk -v o="$OFFSET" 'BEGIN{print (o>0?1:0)}')" = "1" ] && echo "$MONTH" || echo "")" \
     --argjson t "$(date +%s)" \
-    '{month:$m, peak_gb:$p, offset_gb:$o, offset_month:$om, peak_at:$t}' > "$STATE_TMP" 2>/dev/null; then
+    '{month:$m, peak_gb:$p, offset_gb:$o, offset_month:$om, peak_at:$t, offset_kind:"diff"}' > "$STATE_TMP" 2>/dev/null; then
     mv -f "$STATE_TMP" "$STATE_FILE"
   else
     rm -f "$STATE_TMP"
@@ -892,34 +1044,25 @@ log "实例：${LABEL:-未知}（${POOL_CN}，配额 ${QUOTA} GB）"
 log "网卡：$IFACE_CSV"
 log "口径：${MODE_LABEL}"
 if command -v vnstat >/dev/null 2>&1; then
-  SHOWN=0
-  for iface in $IFACES; do
-    out="$(vnstat -i "$iface" -m 2>&1 || true)"
-    case "$out" in
-      *"No data"*|*"no data"*|*"not enough data"*)
-        # 刚装好还没到第一个落库周期时库是空的（周期见 SaveInterval，安装时已压到 1 分钟）。
-        # 直接把 vnstat 那句英文原文打出来只会让人以为装坏了。
-        log "vnstat -m（$iface）：暂无本月数据（落库间隔 ${INTERVAL_TXT}，稍后自动出现）"
-        ;;
-      *)
-        # 只认「2026-12 …」这种月份行。原来用 tail -3 | head -1，vnstat 末尾
-        # 多一行空行或 estimated 行就会把分隔线当成数据打出来。
-        line="$(printf '%s\n' "$out" | awk '
-          /^[[:space:]]*[0-9][0-9][0-9][0-9]-[0-9][0-9]/ { sub(/^[[:space:]]+/, ""); l = $0 }
-          END { if (l != "") print l }
-        ')"
-        if [ -n "$line" ]; then
-          log "vnstat -m（$iface）：$line"
-          SHOWN=1
-        fi
-        ;;
-    esac
-  done
-  if [ "$SHOWN" -eq 1 ]; then
-    log "上面这行是 vnstat 自己报的数，和面板上显示的对一下：差三个数量级就是单位算错了"
+  # 只报「出站 / 入站 / 合计」三个 GB 数。原来直接把 vnstat -m 那一行打印出来，
+  # 混着 MiB、KiB 和 kbit/s 速率，速率对判定毫无用处，还容易让人以为单位算错。
+  S_RX=0; S_TX=0; S_SEEN=0
+  read -r S_RX S_TX S_SEEN <<EOF
+$(vnstat_month_bytes)
+EOF
+  if [ "${S_SEEN:-0}" -eq 0 ] || { [ "${S_RX:-0}" -eq 0 ] && [ "${S_TX:-0}" -eq 0 ]; }; then
+    # 刚装好还没到第一个落库周期时库是空的（周期见 SaveInterval，安装时已压到 1 分钟）。
+    log "vnstat 本月（北京时间）：暂无数据（落库间隔 ${INTERVAL_TXT}，稍后自动出现）"
+  else
+    log "vnstat 本月（北京时间）：出站 $(gb_of "$S_TX") GB · 入站 $(gb_of "$S_RX") GB · 合计 $(gb_of "$((S_RX + S_TX))") GB"
   fi
 fi
 log "账本：$STATE_FILE"
+if awk -v o="$OFFSET" 'BEGIN{exit !(o>0)}'; then
+  log "探针取值：vnstat ${BASE_GB} GB + 补差 ${OFFSET} GB = ${OFFSET_TOTAL} GB（${MODE_LABEL}口径）"
+else
+  log "探针取值：以 vnstat 读数为准（无补差，${MODE_LABEL}口径）"
+fi
 echo
 echo "  探针已就绪。面板上那条实例的流量会开始显示「API / vnstat」两个数，"
 echo "  判定值取两者较大的那个；vnstat 超过 5 分钟没上报就自动回退到纯 API。"
