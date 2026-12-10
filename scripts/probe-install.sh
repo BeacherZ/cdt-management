@@ -8,8 +8,8 @@
 #     curl -fsSL -H "Authorization: Bearer <令牌>" <面板地址>/api/v1/probe/install.sh | sudo sh
 #
 #   可选参数（接在 sh 后面）：
-#     sh -s -- --offset 12.5      本月已用总量（GB，填面板上显示的总量即可，
-#                                 脚本会自动扣掉 vnstat 已经记到的那部分）；不填时安装过程会问一次
+#     sh -s -- --offset 12.5      本月已用量（GB，按面板口径：弹性公网 IP 填出站，
+#                                 共享带宽填出入取大那个）；不填时安装过程会问一次
 #     sh -s -- --iface eth0,eth1  手动指定网卡，默认自动识别
 #     sh -s -- --reset            清掉本地账本重新累计
 #     sh -s -- --save-interval 1  把 vnstat 落库间隔调成 N 分钟（默认 1，0 = 不改）
@@ -45,8 +45,8 @@ CRON_TAG="# cdt-probe (managed by CDT-Management)"
 
 OFFSET="0"
 OFFSET_SET=0
-# 本次填进来的 OFFSET 是「本月已用总量」还是已经折好的差额：
-# 总量（命令行 --offset、交互输入）= 1，落盘前要扣掉 vnstat 已记的部分；
+# 本次填进来的 OFFSET 是「本月已用量」（面板口径）还是已经折好的差额：
+# 口径值（命令行 --offset、交互输入）= 1，落盘前要扣掉 vnstat 已记的部分；
 # 直接回车保留旧值 = 0，账本里本来就是差额，不能再扣一次。
 OFFSET_IS_TOTAL=0
 IFACE_ARG=""
@@ -668,7 +668,7 @@ api_age() {
 # --------------------------------------------------------------------------
 # 读一次 vnstat 本月读数：修正值要按它折算
 # --------------------------------------------------------------------------
-# 面板上给人填的是「本月已用总量」（和面板显示的数字对齐），而账本里存的必须是
+# 面板上给人填的是「本月已用量」（和面板显示的数字对齐），而账本里存的必须是
 # 「vnstat 没记到的差额」—— 服务端算的是 probe = vnstat 值 + 账本 offset。
 # 存总量会把这部分算两遍：2026-12-09 实测填 1.52、vnstat 已记 0.22，面板显示 1.74。
 # 折算逻辑与下面 report.sh 里那段逐行对应（含 jsonversion 1/2 的单位差异、
@@ -724,8 +724,23 @@ BASE_GB="$(awk -v m="$NET_MODE" -v rx="$V_RX" -v tx="$V_TX" 'BEGIN{
   printf "%.2f", v / 1073741824
 }')"
 
+# 口径文案。官方接口给的是「出站」（弹性公网 IP）或「出入取大」（共享带宽），
+# 交互里再叫「总量」就说不清该填哪个方向了 —— 必须按本机的 net_mode 说清楚。
+# USE_NAME   结果块里的一行开头     本月出站 / 本月计费
+# USE_NOTE   接口读数后面的口径注解   只算出站 / 出入取大
+# USE_SHORT  短提示里的名词         出站量 / 计费量
+# USE_INPUT  输入提示的完整问句      本月出站流量（GB） / 本月计费流量（GB，出入取大）
+case "$NET_MODE" in
+  shared_bw)
+    USE_NAME="本月计费"; USE_NOTE="出入取大"; USE_SHORT="计费量"
+    USE_INPUT="本月计费流量（GB，出入取大）" ;;
+  *)
+    USE_NAME="本月出站"; USE_NOTE="只算出站"; USE_SHORT="出站量"
+    USE_INPUT="本月出站流量（GB）" ;;
+esac
+
 # --------------------------------------------------------------------------
-# 本月已用量修正（可选，只在安装这一刻问）
+# 本月已用量修正（可选，只在安装这一刻问；问法按 net_mode 区分方向）
 # --------------------------------------------------------------------------
 # 不放在面板的实例设置里：那里的值会被存下来，下个月还挂着一个上个月的数，
 # 很容易忘。安装时问一次，用一次就够。
@@ -766,7 +781,7 @@ ask() {
 
 ask_offset() {
   # $1：回车即保留的原值（账本里的**差额**，空 = 首次安装，回车不填）
-  # $2：展示用的「本月已用总量」= 差额 + vnstat 已记，只用于提示语
+  # $2：展示用的「本月已用量」= 差额 + vnstat 已记，只用于提示语
   cur="${1:-}"
   cur_total="${2:-}"
   if ! pick_tty; then
@@ -776,12 +791,12 @@ ask_offset() {
 
   say ""
   if [ -n "$API_GB" ]; then
-    say "  接口读数 ${API_GB} GB · $(api_age "$API_AT")（静置几小时或用其他探针的值更准）"
-    say "  本月已用总量（GB），回车 = ${API_GB}"
+    say "  接口读数 ${API_GB} GB（本池合计 · ${USE_NOTE} · $(api_age "$API_AT")）"
+    say "  ${USE_INPUT}，回车 = ${API_GB}（静置几小时更准）"
   elif [ -n "$cur" ]; then
-    say "  本月已用总量（GB），回车 = 保留当前 ${cur_total:-$cur}"
+    say "  ${USE_INPUT}，回车 = 保留当前 ${cur_total:-$cur}"
   else
-    say "  本月已用总量（GB），回车 = 不填"
+    say "  ${USE_INPUT}，回车 = 不填"
   fi
   tries=0
   while [ "$tries" -lt 3 ]; do
@@ -795,7 +810,7 @@ ask_offset() {
         OFFSET_IS_TOTAL=1
       else
         if [ -n "$API_GB" ]; then
-          warn "接口读数 ${API_GB} GB 超过本机配额 ${QUOTA} GB（同池多机合计），请手填本机用量"
+          warn "接口读数 ${API_GB} GB 超过本机配额 ${QUOTA} GB（同池多机合计），请手填本机${USE_SHORT}"
         fi
         if [ -n "$cur" ]; then OFFSET="$cur"; fi
       fi
@@ -809,7 +824,7 @@ ask_offset() {
       awk -v o="$ans" -v q="$QUOTA" 'BEGIN{exit !(o<=q)}' || over=1
     fi
     if [ "$over" -eq 1 ]; then
-      warn "${ans} GB 超过配额 ${QUOTA} GB，填本机本月已用量"
+      warn "${ans} GB 超过配额 ${QUOTA} GB，请填本机${USE_SHORT}"
       tries=$((tries + 1))
       continue
     fi
@@ -854,12 +869,12 @@ if [ "$OFFSET_SET" -eq 0 ]; then
   if [ "$INSTALLED" -eq 1 ]; then
     # 重跑安装脚本：已经装过，修正值沿用现行账本，只问一句要不要改。
     # 原来的做法是「本月填过就直接沿用、不追问」，用户想改只能自己记得加 --offset。
-    # 账本里存的是差额，展示给人看要换回「总量」，否则他看到 1.31 会以为没生效。
+    # 账本里存的是差额，展示给人看要换回「本月已用量」，否则他看到 1.31 会以为没生效。
     KEPT_TOTAL=""
     if [ -n "$KEPT" ]; then
       KEPT_TOTAL="$(awk -v o="$KEPT" -v b="$BASE_GB" 'BEGIN{printf "%.2f", o + b}')"
     fi
-    if ask_yes "本月总量 ${KEPT_TOTAL:-未设} GB，要改吗？（y = 改，回车 = 不改）"; then
+    if ask_yes "${USE_NAME} ${KEPT_TOTAL:-未设} GB，要改吗？（y = 改，回车 = 不改）"; then
       ask_offset "$KEPT" "$KEPT_TOTAL" || true
     elif [ -n "$KEPT" ]; then
       OFFSET="$KEPT"
@@ -876,11 +891,11 @@ case "$OFFSET" in
   ''|*[!0-9.]*) die "修正值必须是数字（单位 GB），当前：$OFFSET" ;;
 esac
 if ! awk -v o="$OFFSET" -v q="$QUOTA" 'BEGIN{exit !(o<=q)}'; then
-  die "填的 ${OFFSET} GB 超过配额 ${QUOTA} GB，请填本机本月已用总量"
+  die "填的 ${OFFSET} GB 超过配额 ${QUOTA} GB，请填本机${USE_SHORT}"
 fi
 
-# 填进来的若是「总量」，落盘前换成差额：服务端算的是 probe = vnstat 值 + offset，
-# 直接存总量会把 vnstat 已经记到的那部分算两遍（填 1.52 + vnstat 0.22 = 1.74）。
+# 填进来的若是「本月已用量」，落盘前换成差额：服务端算的是 probe = vnstat 值 + offset，
+# 直接存已用量会把 vnstat 已经记到的那部分算两遍（填 1.52 + vnstat 0.22 = 1.74）。
 # 填得比 vnstat 已记的还小（含填 0 想取消）→ 差额归 0，以 vnstat 读数为准。
 # 单独成函数：演示/自检可以直接喂值跑，不用整段安装。
 normalize_offset() {
@@ -892,7 +907,7 @@ normalize_offset() {
       printf "%.2f", v
     }')"
   else
-    # 回车保留的旧差值：总量要加回 vnstat 已记的部分，只用于提示
+    # 回车保留的旧差值：已用量要加回 vnstat 已记的部分，只用于提示
     OFFSET_TOTAL="$(awk -v o="$OFFSET" -v b="$BASE_GB" 'BEGIN{printf "%.2f", o + b}')"
   fi
 }
@@ -1214,18 +1229,28 @@ if command -v vnstat >/dev/null 2>&1; then
 $(vnstat_month_bytes)
 EOF
 fi
+# 计费口径的读数（与面板 fold 一致），不是 rx+tx 的合计 —— 弹性公网 IP 只算出站，
+# 把入站加进来会给出一个面板上永远对不上的数。
+S_BASE_B="$(awk -v m="$NET_MODE" -v rx="${S_RX:-0}" -v tx="${S_TX:-0}" 'BEGIN{
+  print (m == "shared_bw") ? (rx > tx ? rx : tx) : tx
+}')"
 if [ "${S_SEEN:-0}" -eq 0 ] || { [ "${S_RX:-0}" -eq 0 ] && [ "${S_TX:-0}" -eq 0 ]; }; then
   MONTH_TXT="暂无数据（落库 ${INTERVAL_TXT}，稍后出现）"
-elif awk -v o="$OFFSET" 'BEGIN{exit !(o>0)}'; then
-  MONTH_TXT="合计 $(gb_of "$((S_RX + S_TX))") GB（出站 $(gb_of "$S_TX") · 入站 $(gb_of "$S_RX")）· 补差 ${OFFSET} GB"
 else
-  MONTH_TXT="合计 $(gb_of "$((S_RX + S_TX))") GB（出站 $(gb_of "$S_TX") · 入站 $(gb_of "$S_RX")）"
+  if [ "$NET_MODE" = "shared_bw" ]; then
+    MONTH_TXT="计费 $(gb_of "$S_BASE_B") GB（出站 $(gb_of "$S_TX") · 入站 $(gb_of "$S_RX")）"
+  else
+    MONTH_TXT="出站 $(gb_of "$S_BASE_B") GB（入站 $(gb_of "$S_RX")）"
+  fi
+  if awk -v o="$OFFSET" 'BEGIN{exit !(o>0)}'; then
+    MONTH_TXT="${MONTH_TXT} · 补差 ${OFFSET} GB"
+  fi
 fi
 
 echo
 echo "  ── 安装完成 ──"
 if awk -v q="$QUOTA" 'BEGIN{exit !(q>0)}'; then QUOTA_TXT=" · ${QUOTA} GB/月"; else QUOTA_TXT=""; fi
-if [ -z "$MODE_LABEL" ]; then MODE_TXT=""; else MODE_TXT=" · ${MODE_LABEL}"; fi
+if [ -z "$MODE_LABEL" ]; then MODE_TXT=""; else MODE_TXT=" · ${MODE_LABEL}（${USE_NOTE}）"; fi
 echo "  实例    ${LABEL:-未知} · ${POOL_CN}${QUOTA_TXT}"
 echo "  网卡    ${IFACE_CSV}${MODE_TXT}"
 echo "  vnstat  ${VN_VER} · ${VN_RUN} · 落库 ${INTERVAL_TXT} · ${TZ_STATE}"
