@@ -198,7 +198,7 @@ if [ "$DO_UNINSTALL" -eq 1 ]; then
       -H "Authorization: Bearer $(cat "$STATE_DIR/token")" \
       "$(cat "$STATE_DIR/base")/api/v1/probe/uninstall" 2>/dev/null)" || UCODE=000
     case "$UCODE" in
-      200) ok "面板记录已清除（令牌同时失效）" ;;
+      200) ok "面板记录已清除，令牌失效" ;;
       *)   warn "面板记录没清掉（HTTP $UCODE），请回面板点「停用探针」" ;;
     esac
   fi
@@ -211,7 +211,7 @@ if [ "$DO_UNINSTALL" -eq 1 ]; then
   case "$OWN_VNSTAT" in 0|1) : ;; *) OWN_VNSTAT=1 ;; esac
 
   rm -rf "$STATE_DIR" "$LIB_DIR" /var/lib/cdt-probe
-  ok "本地探针账本与令牌已清除（$STATE_DIR、/var/lib/cdt-probe）"
+  ok "本地账本与令牌已清除"
 
   # 安装时给 vnstatd 加的 TZ 环境变量也要撤掉 —— 保留 vnstat 的情况下更不能留，
   # 那会让别人的 vnstat 也按北京时间翻月。
@@ -233,17 +233,17 @@ if [ "$DO_UNINSTALL" -eq 1 ]; then
   KEEP_VN=0
   if [ "$KEEP_VNSTAT" -eq 1 ]; then
     KEEP_VN=1
-    log "按 --keep-vnstat 要求，保留 vnstat"
+    log "按 --keep-vnstat，保留 vnstat"
   elif [ "$OWN_VNSTAT" -eq 0 ]; then
     KEEP_VN=1
-    log "vnstat 是安装探针之前就有的，保留（真要删：apt purge vnstat / apk del vnstat）"
+    log "vnstat 是原有的，保留"
   fi
 
   if [ "$KEEP_VN" -eq 1 ]; then
     # 安装时把 SaveInterval 调过 1 分钟，保留 vnstat 就把原配置还回去
     if [ -f "$VNCONF_BAK" ] && [ -f "$VNCONF" ]; then
       cat "$VNCONF_BAK" > "$VNCONF" && rm -f "$VNCONF_BAK" \
-        && ok "vnstat 配置已还原（SaveInterval 恢复原值）"
+        && ok "vnstat 配置已还原"
       case "$INIT" in
         systemd) systemctl restart "$(vnstat_service)" >/dev/null 2>&1 || true ;;
         openrc)  rc-service "$(vnstat_service)" restart >/dev/null 2>&1 || true ;;
@@ -632,23 +632,29 @@ ask_offset() {
 
   say ""
   if [ -n "$API_GB" ]; then
-    say "  官方接口读数：${API_GB} GB（本池合计，$(api_age "$API_AT")）"
+    say "  接口读数 ${API_GB} GB（$(api_age "$API_AT")；静置几小时或用其他探针的值更准）"
+    say "  本月已用总量（GB），回车 = ${API_GB}"
+  elif [ -n "$cur" ]; then
+    say "  本月已用总量（GB），回车 = 保留当前 ${cur_total:-$cur}"
   else
-    say "  官方接口读数：暂无（面板还没查过或查询失败）"
-  fi
-  say "  vnstat 已记 ${BASE_GB} GB，这里填总量就行，脚本会自动扣掉它、只补差额。"
-  say "  想更准：把实例静置几个小时再重跑本脚本，或参考其他探针面板上的本机流量。"
-  if [ -n "$cur" ] && [ "$cur" != "0" ]; then
-    say "  本机本月已用总量（GB，按面板显示填；直接回车 = 保留当前值 ${cur_total:-$cur}，填 0 = 取消修正值）"
-  else
-    say "  本机本月已用总量（GB，按面板显示填；直接回车 = 不填）"
+    say "  本月已用总量（GB），回车 = 不填"
   fi
   tries=0
   while [ "$tries" -lt 3 ]; do
     ask || break
     ans="$(printf '%s' "$ans" | tr -d ' \t\r')"
     if [ -z "$ans" ]; then
-      if [ -n "$cur" ]; then OFFSET="$cur"; fi
+      # 回车直接用接口读数：它是最省事的起点，比让人自己去看面板准得多。
+      # 同池多机时接口是合计值，可能超过本机配额 —— 那就退回保留原值。
+      if [ -n "$API_GB" ] && ! awk -v o="$API_GB" -v q="$QUOTA" 'BEGIN{exit !(q>0 && o>q)}'; then
+        OFFSET="$API_GB"
+        OFFSET_IS_TOTAL=1
+      else
+        if [ -n "$API_GB" ]; then
+          warn "接口读数 ${API_GB} GB 超过本机配额 ${QUOTA} GB（同池多机合计），请手填本机用量"
+        fi
+        if [ -n "$cur" ]; then OFFSET="$cur"; fi
+      fi
       break
     fi
     case "$ans" in
@@ -699,7 +705,7 @@ if [ "$OFFSET_SET" -eq 0 ]; then
       "$STATE_FILE" 2>/dev/null || true)"
     if [ -n "$KEPT" ] && [ "$KEPT_KIND" != "diff" ]; then
       KEPT="$(awk -v t="$KEPT" -v b="$BASE_GB" 'BEGIN{v=t-b; if(v<0)v=0; printf "%.2f", v}')"
-      log "旧账本记的是总量，已按 vnstat ${BASE_GB} GB 折算成本月补差 ${KEPT} GB"
+      log "旧账本按总量记，已折算成补差 ${KEPT} GB"
     fi
   fi
   if [ "$INSTALLED" -eq 1 ]; then
@@ -709,11 +715,11 @@ if [ "$OFFSET_SET" -eq 0 ]; then
     KEPT_TOTAL=""
     if [ -n "$KEPT" ]; then
       KEPT_TOTAL="$(awk -v o="$KEPT" -v b="$BASE_GB" 'BEGIN{printf "%.2f", o + b}')"
-      ok "探针已安装，本月已用总量 ${KEPT_TOTAL} GB（vnstat 已记 ${BASE_GB}，账本补差 ${KEPT}）"
+      ok "探针已安装，本月总量 ${KEPT_TOTAL} GB"
     else
       log "探针已安装，本月还没设修正值"
     fi
-    if ask_yes "是否修改本月已用总量？（y = 修改，回车 = 保持现状）"; then
+    if ask_yes "是否修改本月总量？（y = 修改，回车 = 保持现状）"; then
       ask_offset "$KEPT" "$KEPT_TOTAL" || true
     elif [ -n "$KEPT" ]; then
       OFFSET="$KEPT"
@@ -736,22 +742,26 @@ fi
 # 填进来的若是「总量」，落盘前换成差额：服务端算的是 probe = vnstat 值 + offset，
 # 直接存总量会把 vnstat 已经记到的那部分算两遍（填 1.52 + vnstat 0.22 = 1.74）。
 # 填得比 vnstat 已记的还小（含填 0 想取消）→ 差额归 0，以 vnstat 读数为准。
-OFFSET_TOTAL="$OFFSET"
-if [ "$OFFSET_IS_TOTAL" -eq 1 ]; then
-  OFFSET="$(awk -v t="$OFFSET_TOTAL" -v b="$BASE_GB" 'BEGIN{
-    v = t - b
-    if (v < 0) v = 0
-    printf "%.2f", v
-  }')"
-  if awk -v v="$OFFSET" 'BEGIN{exit !(v>0)}'; then
-    log "本月已用总量 ${OFFSET_TOTAL} GB − vnstat 已记 ${BASE_GB} GB → 账本补差 ${OFFSET} GB"
+# 单独成函数：演示/自检可以直接喂值跑，不用整段安装。
+normalize_offset() {
+  OFFSET_TOTAL="$OFFSET"
+  if [ "$OFFSET_IS_TOTAL" -eq 1 ]; then
+    OFFSET="$(awk -v t="$OFFSET_TOTAL" -v b="$BASE_GB" 'BEGIN{
+      v = t - b
+      if (v < 0) v = 0
+      printf "%.2f", v
+    }')"
+    if awk -v v="$OFFSET" 'BEGIN{exit !(v>0)}'; then
+      log "本月总量 ${OFFSET_TOTAL} GB，补差 ${OFFSET} GB"
+    else
+      log "本月总量 ${OFFSET_TOTAL} GB，不补差"
+    fi
   else
-    log "填的总量 ${OFFSET_TOTAL} GB 不超过 vnstat 已记的 ${BASE_GB} GB，修正值按 0 处理"
+    # 回车保留的旧差值：总量要加回 vnstat 已记的部分，只用于提示
+    OFFSET_TOTAL="$(awk -v o="$OFFSET" -v b="$BASE_GB" 'BEGIN{printf "%.2f", o + b}')"
   fi
-else
-  # 回车保留的旧差值：总量要加回 vnstat 已记的部分，只用于下面的提示
-  OFFSET_TOTAL="$(awk -v o="$OFFSET" -v b="$BASE_GB" 'BEGIN{printf "%.2f", o + b}')"
-fi
+}
+normalize_offset
 
 # --------------------------------------------------------------------------
 # 落盘
@@ -812,7 +822,7 @@ else
   fi
 fi
 if awk -v o="$OFFSET" 'BEGIN{exit !(o>0)}'; then
-  ok "本月已用 ${OFFSET_TOTAL} GB = vnstat ${BASE_GB} + 补差 ${OFFSET}（只在本月生效，跨月自动失效）"
+  ok "本月总量 ${OFFSET_TOTAL} GB，补差 ${OFFSET} GB（本月生效，跨月失效）"
 fi
 
 # --------------------------------------------------------------------------
@@ -1084,9 +1094,9 @@ EOF
 fi
 log "账本：$STATE_FILE"
 if awk -v o="$OFFSET" 'BEGIN{exit !(o>0)}'; then
-  log "探针取值：vnstat ${BASE_GB} GB + 补差 ${OFFSET} GB = ${OFFSET_TOTAL} GB（${MODE_LABEL}口径）"
+  log "本月总量：${OFFSET_TOTAL} GB（vnstat ${BASE_GB} + 补差 ${OFFSET}）"
 else
-  log "探针取值：以 vnstat 读数为准（无补差，${MODE_LABEL}口径）"
+  log "本月总量：以 vnstat 读数为准（无补差）"
 fi
 echo
 echo "  探针已就绪。面板上那条实例的流量会开始显示「API / vnstat」两个数，"
