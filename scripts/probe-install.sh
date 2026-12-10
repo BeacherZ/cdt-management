@@ -86,28 +86,26 @@ fi
 # ---- 颜色 ----------------------------------------------------------------
 # 取面板深色主题那套色：主绿 #2fbe8c、次青 #38bdf8、琥珀 #e0a13a、红 #f0707e。
 # 终端只有 16 色，就近映射成 32 / 36 / 33 / 31，主色再加粗一档。
-# 分配：标题粗绿、成功绿勾、关键数字青、警告琥珀、失败红、阶段行圆点压暗。
+# 分配：标题粗绿、阶段行与成功绿勾绿、摘要行的标题青、警告琥珀、失败红。
+# 摘要的值一律不染色 —— 染了值，整块会跳，标签反而读不出来。
 # 只在真终端开色：重定向到文件/日志时纯文本，NO_COLOR / TERM=dumb 也能关。
 # 用 printf 生成真实 ESC 字节，而不是把 \033 塞进变量的格式串 —— 那样
 # 内容里出现 % 或 \ 会被 printf 当格式解析。
 if [ -t 1 ] && [ "${TERM:-}" != "dumb" ] && [ -z "${NO_COLOR:-}" ]; then
   _esc="$(printf '\033')"
-  # 标签行（实例/网卡/本月/上报）用纯黑，比正文的默认前景再深一档；
-  # 不用 2m 的浅灰，那是把字变淡，读起来像被划掉。
-  # 深色背景的终端纯黑会糊掉，可以用 CDT_LABEL_DIM=90 换回亮黑（灰）。
-  C_R="${_esc}[0m";  C_DIM="${_esc}[${CDT_LABEL_DIM:-30}m";  C_G="${_esc}[32m"
+  C_R="${_esc}[0m";  C_G="${_esc}[32m"
   C_GB="${_esc}[1;32m"   # 标题：面板主绿加粗
-  C_C="${_esc}[36m"      # 关键数字：面板次青
+  C_C="${_esc}[36m"      # 摘要行标题：面板次青
   C_Y="${_esc}[33m"; C_RD="${_esc}[31m"
 else
-  C_R=""; C_DIM=""; C_G=""; C_GB=""; C_C=""; C_Y=""; C_RD=""
+  C_R=""; C_G=""; C_GB=""; C_C=""; C_Y=""; C_RD=""
 fi
 unset _esc
 
 log()  { printf '  %s\n' "$*"; }
 # 阶段行：进入每个会卡住的环节先打一行。卡住时最后一行就是卡点，
 # 不用再让人对着空白猜是在装包、起服务还是等输入。
-step() { printf '  %s·%s %s\n' "$C_DIM" "$C_R" "$*"; }
+step() { printf '  %s· %s%s\n' "$C_G" "$*" "$C_R"; }
 ok()   { printf '  %s✓%s %s\n' "$C_G" "$C_R" "$*"; }
 warn() { printf '  %s!%s %s\n' "$C_Y" "$C_R" "$*" >&2; }
 die()  { printf '  %s✗%s %s\n' "$C_RD" "$C_R" "$*" >&2; exit 1; }
@@ -493,9 +491,9 @@ if [ "$DO_UNINSTALL" -eq 1 ]; then
   fi
   echo
   printf '  %s── 已卸载 ──%s\n' "$C_GB" "$C_R"
-  printf '  %s面板%s    %s\n'  "$C_DIM" "$C_R" "${UN_PANEL}"
-  printf '  %svnstat%s  %s\n'  "$C_DIM" "$C_R" "${UN_VN}"
-  printf '  %s本地%s    %s\n'  "$C_DIM" "$C_R" "定时任务 · 账本 · 令牌 已清除"
+  printf '  %s面板%s    %s\n'  "$C_C" "$C_R" "${UN_PANEL}"
+  printf '  %svnstat%s  %s\n'  "$C_C" "$C_R" "${UN_VN}"
+  printf '  %s本地%s    %s\n'  "$C_C" "$C_R" "定时任务 · 账本 · 令牌 已清除"
   echo
   exit 0
 fi
@@ -1512,14 +1510,13 @@ S_BASE_B="$(awk -v m="$NET_MODE" -v rx="${S_RX:-0}" -v tx="${S_TX:-0}" 'BEGIN{
   print (m == "shared_bw") ? (rx > tx ? rx : tx) : tx
 }')"
 # 拆成三段，好让「计费 x GB」这个主数单独上色，括号里的明细保持原色。
-MONTH_MAIN=""; MONTH_SUB=""; MONTH_NUM=0
+MONTH_MAIN=""; MONTH_SUB=""
 if [ "${S_SEEN:-0}" -eq 0 ] || { [ "${S_RX:-0}" -eq 0 ] && [ "${S_TX:-0}" -eq 0 ]; }; then
   # vnstat 刚落库时本月段是空的。以前这里只打一句「暂无数据」，把已经知道的
   # 总量和补差一起吞了，摘要等于半张空表。有修正值就把那部分照实写出来。
   if awk -v o="${OFFSET_TOTAL:-0}" 'BEGIN{exit !(o>0)}'; then
     MONTH_MAIN="计费 ${OFFSET_TOTAL} GB"
     MONTH_SUB="（接口读数口径 · 本机 vnstat 刚落库，稍后自动接上）"
-    MONTH_NUM=1
   else
     MONTH_MAIN="暂无数据"
     MONTH_SUB="（落库 ${INTERVAL_TXT}，稍后出现）"
@@ -1529,7 +1526,6 @@ else
   # 刚接上补差时 vnstat 还是 0，只打 vnstat 的数会显示 0.00，跟面板差了整整一个补差。
   MONTH_MAIN="计费 $(awk -v b="$S_BASE_B" -v o="${OFFSET:-0}" 'BEGIN{printf "%.2f", b / 1073741824 + o}') GB"
   MONTH_SUB="（出站 $(gb_of "$S_TX") · 入站 $(gb_of "$S_RX")"
-  MONTH_NUM=1
   if awk -v o="$OFFSET" 'BEGIN{exit !(o>0)}'; then
     MONTH_SUB="${MONTH_SUB} · 补差 ${OFFSET}"
   fi
@@ -1540,10 +1536,9 @@ echo
 printf '  %s── 安装完成 ──%s\n' "$C_GB" "$C_R"
 if awk -v q="$QUOTA" 'BEGIN{exit !(q>0)}'; then QUOTA_TXT=" · ${QUOTA} GB/月"; else QUOTA_TXT=""; fi
 if [ -z "$MODE_LABEL" ]; then MODE_TXT=""; else MODE_TXT=" · ${MODE_LABEL}（${USE_NOTE}）"; fi
-printf '  %s实例%s    %s%s%s%s\n' "$C_DIM" "$C_R" "$C_C" "${LABEL:-未知}" "$C_R" " · ${POOL_CN}${QUOTA_TXT}"
-printf '  %s网卡%s    %s%s%s%s\n' "$C_DIM" "$C_R" "$C_C" "${IFACE_CSV}" "$C_R" "${MODE_TXT}"
-printf '  %svnstat%s  %s\n'      "$C_DIM" "$C_R" "${VN_VER} · ${VN_RUN} · 落库 ${INTERVAL_TXT} · ${TZ_STATE}"
-if [ "$MONTH_NUM" -eq 1 ]; then M_C="$C_C"; else M_C=""; fi
-printf '  %s本月%s    %s%s%s%s\n' "$C_DIM" "$C_R" "$M_C" "$MONTH_MAIN" "$C_R" "$MONTH_SUB"
-printf '  %s上报%s    %s\n'      "$C_DIM" "$C_R" "${SCHED_TXT} · ${REPORT_TXT}"
+printf '  %s实例%s    %s\n' "$C_C" "$C_R" "${LABEL:-未知} · ${POOL_CN}${QUOTA_TXT}"
+printf '  %s网卡%s    %s\n' "$C_C" "$C_R" "${IFACE_CSV}${MODE_TXT}"
+printf '  %svnstat%s  %s\n' "$C_C" "$C_R" "${VN_VER} · ${VN_RUN} · 落库 ${INTERVAL_TXT} · ${TZ_STATE}"
+printf '  %s本月%s    %s%s\n' "$C_C" "$C_R" "$MONTH_MAIN" "$MONTH_SUB"
+printf '  %s上报%s    %s\n' "$C_C" "$C_R" "${SCHED_TXT} · ${REPORT_TXT}"
 echo
