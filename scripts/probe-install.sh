@@ -74,10 +74,13 @@ case "$_rt_err" in
   *) READ_T="-t $ASK_TIMEOUT" ;;
 esac
 unset _rt_err _rt
-if [ -n "$READ_T" ] || command -v timeout >/dev/null 2>&1; then
-  ASK_HINT="（${ASK_TIMEOUT} 秒无输入自动继续）"
-else
-  ASK_HINT=""
+# 连 `timeout` 都不能裸用：GNU coreutils 默认把被跑的命令塞进**新进程组**，
+# 子进程再去读终端就会吃到 SIGTTIN 被挂起 —— 字照样回显，`read` 永远收不到
+# 回车。2026-12-10 真机就是这样：提示符出来了、能打字、20 秒后超时。
+# `--foreground` 让子进程留在当前前台进程组，才能真读终端；先探它认不认。
+TIMEOUT_FG=""
+if command -v timeout >/dev/null 2>&1; then
+  if timeout --foreground 0 true >/dev/null 2>&1; then TIMEOUT_FG="--foreground"; fi
 fi
 
 log()  { printf '  %s\n' "$*"; }
@@ -949,15 +952,22 @@ read_line() {
     return 0
   fi
   if command -v timeout >/dev/null 2>&1; then
-    # dash 没有 read -t，但 coreutils 的 timeout 一定在：外面套一层，
-    # 时间到就掐掉，内层只负责读。`|| return 2` 既把超时当「没读到」，
-    # 也让赋值语句待在 and-or 列表里，不会被 set -e 当成致命错误退出。
-    if [ "$TTY" = stdin ]; then
-      ans="$(timeout "$ASK_TIMEOUT" sh -c 'IFS= read -r _l && printf "%s" "$_l"')" || return 2
+    # 读终端必须带 --foreground（见文件头 TIMEOUT_FG 的注释）；读管道/文件
+    # 不带也无所谓，此时没有控制终端可抢。
+    if [ "$TTY" != stdin ] && [ -z "$TIMEOUT_FG" ]; then
+      :   # 不支持 --foreground：读终端只能用下面的阻塞读，别再套 timeout
     else
-      ans="$(timeout "$ASK_TIMEOUT" sh -c 'IFS= read -r _l && printf "%s" "$_l"' <"$TTY")" || return 2
+      # `|| return 2` 既把超时当「没读到」，也让赋值语句待在 and-or 列表里，
+      # 不会被 set -e 当成致命错误退出。
+      if [ "$TTY" = stdin ]; then
+        ans="$(timeout $TIMEOUT_FG "$ASK_TIMEOUT" \
+               sh -c 'IFS= read -r _l && printf "%s" "$_l"')" || return 2
+      else
+        ans="$(timeout $TIMEOUT_FG "$ASK_TIMEOUT" \
+               sh -c 'IFS= read -r _l && printf "%s" "$_l"' <"$TTY")" || return 2
+      fi
+      return 0
     fi
-    return 0
   fi
   # 极精简环境（无 read -t、无 timeout）：阻塞读。前面已经确认提示符
   # 打得到终端，正常敲字就能过；真没人敲就一直等，比静默跳过更符合预期。
@@ -967,6 +977,15 @@ read_line() {
     IFS= read -r ans <"$TTY" || return 2
   fi
   return 0
+}
+
+# 这一步到底会不会自动超时：只看提示文案，行为由 read_line 自己决定。
+ask_can_timeout() {
+  if [ -n "$READ_T" ]; then return 0; fi
+  if ! command -v timeout >/dev/null 2>&1; then return 1; fi
+  if [ "$TTY" = stdin ]; then return 0; fi
+  if [ -n "$TIMEOUT_FG" ]; then return 0; fi
+  return 1
 }
 
 ask() {
@@ -1006,7 +1025,11 @@ ask_offset() {
   fi
 
   say ""
-  step "校准本月用量${ASK_HINT}"
+  if ask_can_timeout; then
+    step "校准本月用量（${ASK_TIMEOUT} 秒无输入自动继续）"
+  else
+    step "校准本月用量（等你输入）"
+  fi
   if [ -n "$API_GB" ]; then
     say "  接口读数 ${API_GB} GB（本池合计 · ${USE_NOTE} · $(api_age "$API_AT")）"
     say "  本月计费流量（GB），回车 = ${API_GB}（实例静置几小时后更准）"
