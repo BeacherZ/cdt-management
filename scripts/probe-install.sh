@@ -147,6 +147,86 @@ pkg_remove() {
   esac
 }
 
+# --------------------------------------------------------------------------
+# Alpine 兜底源：精简系统常常没有可用的软件库
+# --------------------------------------------------------------------------
+# 常见三种：/etc/apk/repositories 是空的、只留了 main（vnstat 在 community）、
+# 或者指向的内网镜像里根本没有这个包。这时不去改用户那份 repositories，
+# 直接用命令行指定 Alpine 官方 CDN 的 main + community，apk 自己算依赖、验签。
+ALPINE_CDN="https://dl-cdn.alpinelinux.org/alpine"
+
+# /etc/alpine-release 里是 3.20.3 这种，仓库目录是 v3.20；解析不出来就用 latest-stable
+alpine_branch() {
+  v="$(tr -d ' \t\r\n' < /etc/alpine-release 2>/dev/null || true)"
+  case "$v" in
+    [0-9]*.[0-9]*)
+      major="${v%%.*}"
+      rest="${v#*.}"
+      echo "v${major}.${rest%%.*}"
+      ;;
+    *) echo latest-stable ;;
+  esac
+}
+
+# apk 自己的架构名（x86_64 / aarch64 / armv7 / armhf / x86 …），拿不到就按 uname 映射
+alpine_arch() {
+  a="$(apk --print-arch 2>/dev/null || true)"
+  if [ -n "$a" ]; then echo "$a"; return 0; fi
+  case "$(uname -m 2>/dev/null)" in
+    x86_64|amd64)  echo x86_64 ;;
+    aarch64|arm64) echo aarch64 ;;
+    armv7*)        echo armv7 ;;
+    armv6*|armv5*) echo armhf ;;
+    i?86)          echo x86 ;;
+    ppc64le)       echo ppc64le ;;
+    s390x)         echo s390x ;;
+    riscv64)       echo riscv64 ;;
+    *)             echo "" ;;
+  esac
+}
+
+# 依次试：本机版本分支 → latest-stable；先绕开本机 repositories，再退回兼容老 apk，
+# 最后才允许无签名（机器上没有 alpine-keys 时验签必失败，而官方源本身走 TLS）。
+apk_cdn_install() {
+  [ -n "$(alpine_arch)" ] || return 1
+  for b in "$(alpine_branch)" latest-stable; do
+    main="$ALPINE_CDN/$b/main"
+    comm="$ALPINE_CDN/$b/community"
+    # 1) 只认命令行这两个源，本机那份 repositories 完全忽略
+    if apk add --no-cache --repositories-file /dev/null \
+        --repository "$main" --repository "$comm" "$@" >/dev/null 2>&1; then
+      return 0
+    fi
+    # 2) 老 apk 不认 --repositories-file
+    if apk add --no-cache \
+        --repository "$main" --repository "$comm" "$@" >/dev/null 2>&1; then
+      return 0
+    fi
+    # 3) 机器上没有 alpine-keys（验签必失败）；官方源本身走 TLS
+    if apk add --no-cache --allow-untrusted --repositories-file /dev/null \
+        --repository "$main" --repository "$comm" "$@" >/dev/null 2>&1; then
+      return 0
+    fi
+    # 4) apk-tools 3 的选项名可能不同：不带 --repositories-file 再来一次
+    if apk add --no-cache --allow-untrusted \
+        --repository "$main" --repository "$comm" "$@" >/dev/null 2>&1; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# 装包：先按本机软件库装，失败再走 Alpine 官方 CDN
+install_pkgs() {
+  [ $# -gt 0 ] || return 0
+  if pkg_install "$@"; then return 0; fi
+  if [ "$PKG" = apk ] && apk_cdn_install "$@"; then
+    log "本机软件库不可用，已改用 Alpine 官方源（$(alpine_branch)/$(alpine_arch)）"
+    return 0
+  fi
+  return 1
+}
+
 # 三种调度环境：systemd / OpenRC（Alpine）/ 只有 cron
 INIT=none
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
@@ -266,6 +346,13 @@ if [ "$DO_UNINSTALL" -eq 1 ]; then
       *)       service "$VSVC" stop >/dev/null 2>&1 || true ;;
     esac
     if [ -n "$PKG" ] && pkg_remove vnstat; then
+      # Alpine 的服务脚本在 vnstat-openrc 子包里，主包删了它还在 ——
+      # 留着的话 rc 会一直报「程序不存在」，也挡着重装
+      if [ "$PKG" = apk ]; then
+        command -v rc-update >/dev/null 2>&1 && rc-update del vnstatd default >/dev/null 2>&1 || true
+        pkg_remove vnstat-openrc >/dev/null 2>&1 || true
+        rm -f /etc/init.d/vnstatd /etc/conf.d/vnstatd 2>/dev/null || true
+      fi
       ok "vnstat 已卸载"
       # 数据目录先停服务再删，否则 vnstatd 可能把文件又写回来
       rm -rf /var/lib/vnstat /var/lib/vnstat5 /var/lib/vnstat6
@@ -292,19 +379,46 @@ fi
 # 依赖：vnstat + curl + jq
 # --------------------------------------------------------------------------
 need=""
-command -v vnstat >/dev/null 2>&1 || need="$need vnstat"
-command -v curl   >/dev/null 2>&1 || need="$need curl"
-command -v jq     >/dev/null 2>&1 || need="$need jq"
+command -v vnstat >/dev/null 2>&1 || need="${need:+$need }vnstat"
+command -v curl   >/dev/null 2>&1 || need="${need:+$need }curl"
+command -v jq     >/dev/null 2>&1 || need="${need:+$need }jq"
 if [ -n "$need" ]; then
-  [ -n "$PKG" ] || die "缺少$need，且找不到包管理器，请手动安装"
+  if [ -z "$PKG" ]; then
+    if [ -f /etc/alpine-release ]; then
+      die "缺少$need，而且这台 Alpine 上没有 apk 命令。请先恢复 apk（或从
+    $ALPINE_CDN/$(alpine_branch)/community/$(alpine_arch)/
+手动取 vnstat 包），再重跑本命令"
+    fi
+    die "缺少$need，且找不到包管理器，请手动安装"
+  fi
   log "安装$need…"
-  if [ "$PKG" = apt ]; then apt-get update -q >/dev/null 2>&1 || true; fi
-  if [ "$PKG" = apk ]; then apk update >/dev/null 2>&1 || true; fi
-  if ! pkg_install $need; then
+  case "$PKG" in
+    apt) apt-get update -q >/dev/null 2>&1 || true ;;
+    apk) apk update >/dev/null 2>&1 || true ;;
+  esac
+  if ! install_pkgs $need; then
     case "$PKG" in
-      apk) die "安装$need 失败：Alpine 的 vnstat 在 community 仓库，先在 /etc/apk/repositories 里启用 community，再 apk update && 重跑本命令" ;;
-      *)   die "安装$need 失败" ;;
+      apk)
+        die "安装$need 失败，本机软件库和 Alpine 官方源都不可用。可手动执行：
+    apk add --repository $ALPINE_CDN/$(alpine_branch)/main --repository $ALPINE_CDN/$(alpine_branch)/community $need
+然后重跑本命令"
+        ;;
+      *) die "安装$need 失败" ;;
     esac
+  fi
+  for c in $need; do
+    command -v "$c" >/dev/null 2>&1 || die "$c 装完还是找不到，请手动安装后重跑"
+  done
+fi
+
+# Alpine 把服务脚本拆在 vnstat-openrc 子包里：只装 vnstat 的话没有
+# /etc/init.d/vnstatd，rc-service 无从拉起，vnstatd 不跑库就冻在那一刻，
+# 探针会一直报同一个值，看着在跑其实早瞎了。缺了就补装，失败不中断安装。
+if [ "$PKG" = apk ] && [ ! -f /etc/init.d/vnstatd ] && [ ! -f /etc/init.d/vnstat ]; then
+  if install_pkgs vnstat-openrc; then
+    log "已补装 vnstat-openrc（Alpine 的服务脚本在这个子包里）"
+  else
+    warn "没装上 vnstat-openrc，vnstat 没有服务脚本，需手动启动 vnstatd"
   fi
 fi
 ok "vnstat $(vnstat --version 2>/dev/null | head -1 | awk '{print $2}')"
@@ -410,15 +524,19 @@ EOF
       restart_vnstat
       ;;
     openrc)
-      # Alpine 的服务脚本是否读 /etc/conf.d 视版本而定，先确认再动手
-      if [ -f "/etc/init.d/$VSVC" ] && grep -q 'conf\.d' "/etc/init.d/$VSVC" 2>/dev/null; then
+      # openrc-run 会无条件 source /etc/conf.d/<服务名>（不管 init 脚本里提没提 conf.d），
+      # 所以 export TZ 写这里一定会进到 vnstatd 的环境里。
+      # 原来按「init 脚本里出现 conf.d 才写」判断 —— Alpine 的 /etc/init.d/vnstatd
+      # 是 #!/sbin/openrc-run 的，全文没有 conf.d 字样，于是这段被跳过，
+      # vnstat 实际按系统时区翻月，等于没对齐。
+      if [ -d /etc/conf.d ] || mkdir -p /etc/conf.d 2>/dev/null; then
         conf="/etc/conf.d/$VSVC"
         touch "$conf" 2>/dev/null || return 0
         grep -q '^export TZ=' "$conf" 2>/dev/null \
           || printf 'export TZ=%s\n' "$tz" >> "$conf"
         restart_vnstat
       else
-        log "OpenRC 的 vnstat 不读 /etc/conf.d，翻月跟随系统时区（要 0 点对齐请把系统时区设为 Asia/Shanghai）"
+        log "没有 /etc/conf.d，翻月跟随系统时区（要 0 点对齐请把系统时区设为 Asia/Shanghai）"
         return 0
       fi
       ;;
@@ -491,6 +609,7 @@ pick_ifaces() {
   fi
   if [ -n "$dev" ]; then echo "$dev"; return; fi
   for path in /sys/class/net/*; do
+    [ -e "$path" ] || continue
     name="$(basename "$path")"
     case "$name" in
       lo|docker*|veth*|br-*|virbr*|tailscale*|tun*|tap*|wg*) continue ;;
@@ -1087,6 +1206,10 @@ EOF
       rc-service crond start >/dev/null 2>&1 || true
     elif command -v crond >/dev/null 2>&1; then
       crond >/dev/null 2>&1 || true
+    fi
+    # 精简 Alpine 可能没装 busybox-initscripts，rc-service crond 会静默失败
+    if command -v pgrep >/dev/null 2>&1 && ! pgrep -x crond >/dev/null 2>&1; then
+      warn "crond 没在运行，定时上报不会触发（手动 rc-service crond start，或装上 busybox-initscripts）"
     fi
     ok "每 ${MIN} 分钟上报一次（cron）"
     ;;
