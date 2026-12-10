@@ -92,7 +92,10 @@ fi
 # 内容里出现 % 或 \ 会被 printf 当格式解析。
 if [ -t 1 ] && [ "${TERM:-}" != "dumb" ] && [ -z "${NO_COLOR:-}" ]; then
   _esc="$(printf '\033')"
-  C_R="${_esc}[0m";  C_DIM="${_esc}[2m";  C_G="${_esc}[32m"
+  # 标签行（实例/网卡/本月/上报）用纯黑，比正文的默认前景再深一档；
+  # 不用 2m 的浅灰，那是把字变淡，读起来像被划掉。
+  # 深色背景的终端纯黑会糊掉，可以用 CDT_LABEL_DIM=90 换回亮黑（灰）。
+  C_R="${_esc}[0m";  C_DIM="${_esc}[${CDT_LABEL_DIM:-30}m";  C_G="${_esc}[32m"
   C_GB="${_esc}[1;32m"   # 标题：面板主绿加粗
   C_C="${_esc}[36m"      # 关键数字：面板次青
   C_Y="${_esc}[33m"; C_RD="${_esc}[31m"
@@ -1508,8 +1511,8 @@ fi
 S_BASE_B="$(awk -v m="$NET_MODE" -v rx="${S_RX:-0}" -v tx="${S_TX:-0}" 'BEGIN{
   print (m == "shared_bw") ? (rx > tx ? rx : tx) : tx
 }')"
-# 拆成三段，好让「计费 x GB」这个主数单独上色，括号里和补差保持原色。
-MONTH_MAIN=""; MONTH_SUB=""; MONTH_TAIL=""; MONTH_NUM=0
+# 拆成三段，好让「计费 x GB」这个主数单独上色，括号里的明细保持原色。
+MONTH_MAIN=""; MONTH_SUB=""; MONTH_NUM=0
 if [ "${S_SEEN:-0}" -eq 0 ] || { [ "${S_RX:-0}" -eq 0 ] && [ "${S_TX:-0}" -eq 0 ]; }; then
   # vnstat 刚落库时本月段是空的。以前这里只打一句「暂无数据」，把已经知道的
   # 总量和补差一起吞了，摘要等于半张空表。有修正值就把那部分照实写出来。
@@ -1522,12 +1525,15 @@ if [ "${S_SEEN:-0}" -eq 0 ] || { [ "${S_RX:-0}" -eq 0 ] && [ "${S_TX:-0}" -eq 0 
     MONTH_SUB="（落库 ${INTERVAL_TXT}，稍后出现）"
   fi
 else
-  MONTH_MAIN="计费 $(gb_of "$S_BASE_B") GB"
-  MONTH_SUB="（出站 $(gb_of "$S_TX") · 入站 $(gb_of "$S_RX")）"
+  # 主数是「面板口径」的计费量 = vnstat 读数 + 补差，不是单看 vnstat。
+  # 刚接上补差时 vnstat 还是 0，只打 vnstat 的数会显示 0.00，跟面板差了整整一个补差。
+  MONTH_MAIN="计费 $(awk -v b="$S_BASE_B" -v o="${OFFSET:-0}" 'BEGIN{printf "%.2f", b / 1073741824 + o}') GB"
+  MONTH_SUB="（出站 $(gb_of "$S_TX") · 入站 $(gb_of "$S_RX")"
   MONTH_NUM=1
   if awk -v o="$OFFSET" 'BEGIN{exit !(o>0)}'; then
-    MONTH_TAIL=" · 补差 ${OFFSET} GB"
+    MONTH_SUB="${MONTH_SUB} · 补差 ${OFFSET}"
   fi
+  MONTH_SUB="${MONTH_SUB}）"
 fi
 
 echo
@@ -1538,6 +1544,6 @@ printf '  %s实例%s    %s%s%s%s\n' "$C_DIM" "$C_R" "$C_C" "${LABEL:-未知}" "$
 printf '  %s网卡%s    %s%s%s%s\n' "$C_DIM" "$C_R" "$C_C" "${IFACE_CSV}" "$C_R" "${MODE_TXT}"
 printf '  %svnstat%s  %s\n'      "$C_DIM" "$C_R" "${VN_VER} · ${VN_RUN} · 落库 ${INTERVAL_TXT} · ${TZ_STATE}"
 if [ "$MONTH_NUM" -eq 1 ]; then M_C="$C_C"; else M_C=""; fi
-printf '  %s本月%s    %s%s%s%s%s\n' "$C_DIM" "$C_R" "$M_C" "$MONTH_MAIN" "$C_R" "$MONTH_SUB" "$MONTH_TAIL"
+printf '  %s本月%s    %s%s%s%s\n' "$C_DIM" "$C_R" "$M_C" "$MONTH_MAIN" "$C_R" "$MONTH_SUB"
 printf '  %s上报%s    %s\n'      "$C_DIM" "$C_R" "${SCHED_TXT} · ${REPORT_TXT}"
 echo
