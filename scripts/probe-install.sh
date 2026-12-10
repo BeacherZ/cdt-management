@@ -8,7 +8,7 @@
 #     curl -fsSL -H "Authorization: Bearer <令牌>" <面板地址>/api/v1/probe/install.sh | sudo sh
 #
 #   可选参数（接在 sh 后面）：
-#     sh -s -- --offset 12.5      本月已用量（GB，按面板口径：弹性公网 IP 填出站，
+#     sh -s -- --offset 12.5      本月计费流量（GB，按面板口径：弹性公网 IP 填出站，
 #                                 共享带宽填出入取大那个）；不填时安装过程会问一次
 #     sh -s -- --iface eth0,eth1  手动指定网卡，默认自动识别
 #     sh -s -- --reset            清掉本地账本重新累计
@@ -724,19 +724,17 @@ BASE_GB="$(awk -v m="$NET_MODE" -v rx="$V_RX" -v tx="$V_TX" 'BEGIN{
   printf "%.2f", v / 1073741824
 }')"
 
-# 口径文案。官方接口给的是「出站」（弹性公网 IP）或「出入取大」（共享带宽），
-# 交互里再叫「总量」就说不清该填哪个方向了 —— 必须按本机的 net_mode 说清楚。
-# USE_NAME   结果块里的一行开头     本月出站 / 本月计费
-# USE_NOTE   接口读数后面的口径注解   只算出站 / 出入取大
-# USE_SHORT  短提示里的名词         出站量 / 计费量
-# USE_INPUT  输入提示的完整问句      本月出站流量（GB） / 本月计费流量（GB，出入取大）
+# 口径文案。两套口径说的是同一个数：面板 fold() 之后计入配额的那个量。
+# 所以名词固定叫「计费」，方向差异只放在括号里（只算出站 / 出入取大）——
+# 否则一次输出写「出站」、一次写「计费」，换台机器看就像两个不相干的数。
+# USE_NAME   确认提示里的名词         本月计费
+# USE_NOTE   口径注解                只算出站 / 出入取大
+# USE_SHORT  短提示里的名词          计费量
 case "$NET_MODE" in
   shared_bw)
-    USE_NAME="本月计费"; USE_NOTE="出入取大"; USE_SHORT="计费量"
-    USE_INPUT="本月计费流量（GB，出入取大）" ;;
+    USE_NAME="本月计费"; USE_NOTE="出入取大"; USE_SHORT="计费量" ;;
   *)
-    USE_NAME="本月出站"; USE_NOTE="只算出站"; USE_SHORT="出站量"
-    USE_INPUT="本月出站流量（GB）" ;;
+    USE_NAME="本月计费"; USE_NOTE="只算出站"; USE_SHORT="计费量" ;;
 esac
 
 # --------------------------------------------------------------------------
@@ -792,11 +790,11 @@ ask_offset() {
   say ""
   if [ -n "$API_GB" ]; then
     say "  接口读数 ${API_GB} GB（本池合计 · ${USE_NOTE} · $(api_age "$API_AT")）"
-    say "  ${USE_INPUT}，回车 = ${API_GB}（静置几小时更准）"
+    say "  本月计费流量（GB），回车 = ${API_GB}（静置几小时更准）"
   elif [ -n "$cur" ]; then
-    say "  ${USE_INPUT}，回车 = 保留当前 ${cur_total:-$cur}"
+    say "  本月计费流量（GB，${USE_NOTE}），回车 = 保留当前 ${cur_total:-$cur}"
   else
-    say "  ${USE_INPUT}，回车 = 不填"
+    say "  本月计费流量（GB，${USE_NOTE}），回车 = 不填"
   fi
   tries=0
   while [ "$tries" -lt 3 ]; do
@@ -1230,18 +1228,15 @@ $(vnstat_month_bytes)
 EOF
 fi
 # 计费口径的读数（与面板 fold 一致），不是 rx+tx 的合计 —— 弹性公网 IP 只算出站，
-# 把入站加进来会给出一个面板上永远对不上的数。
+# 把入站加进来会给出一个面板上永远对不上的数。两套口径同一个写法：主数是计费量，
+# 括号里始终给出出站 / 入站，口径差异由上一行网卡的注解说明。
 S_BASE_B="$(awk -v m="$NET_MODE" -v rx="${S_RX:-0}" -v tx="${S_TX:-0}" 'BEGIN{
   print (m == "shared_bw") ? (rx > tx ? rx : tx) : tx
 }')"
 if [ "${S_SEEN:-0}" -eq 0 ] || { [ "${S_RX:-0}" -eq 0 ] && [ "${S_TX:-0}" -eq 0 ]; }; then
   MONTH_TXT="暂无数据（落库 ${INTERVAL_TXT}，稍后出现）"
 else
-  if [ "$NET_MODE" = "shared_bw" ]; then
-    MONTH_TXT="计费 $(gb_of "$S_BASE_B") GB（出站 $(gb_of "$S_TX") · 入站 $(gb_of "$S_RX")）"
-  else
-    MONTH_TXT="出站 $(gb_of "$S_BASE_B") GB（入站 $(gb_of "$S_RX")）"
-  fi
+  MONTH_TXT="计费 $(gb_of "$S_BASE_B") GB（出站 $(gb_of "$S_TX") · 入站 $(gb_of "$S_RX")）"
   if awk -v o="$OFFSET" 'BEGIN{exit !(o>0)}'; then
     MONTH_TXT="${MONTH_TXT} · 补差 ${OFFSET} GB"
   fi
