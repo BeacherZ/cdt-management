@@ -658,18 +658,28 @@ label {
   color: var(--muted-soft);
 }
 
-/* 添加实例弹窗底部那句入口提示：图标 + 加粗，比字段说明再轻一档但要看得到 */
+/* 添加实例弹窗底部那句入口提示：做成一条浅色提示条，别再当灰字小注 ——
+   位置本来就在表单最底下，太轻了根本没人看。底色用 accent 的 10% 档，
+   图标同色，文字用正文的 --ink-soft 保证对比度。 */
 .probe-tip {
   display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
+  align-items: flex-start;
+  gap: 7px;
+  margin-top: -2px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--accent-ring);
+  background: var(--accent-soft);
+  font-size: 12.5px;
+  line-height: 1.5;
   font-weight: 600;
-  margin-top: -4px;
+  color: var(--ink-soft);
 }
 
 .probe-tip svg {
   flex: none;
+  margin-top: 1px;
+  color: var(--accent);
 }
 
 /* -------------------------------------------------------------- 设置抽屉 */
