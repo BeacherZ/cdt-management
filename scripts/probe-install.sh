@@ -278,7 +278,11 @@ install_pkgs() {
   # 已经确认本机源不通（APK_SRC 有值，或上一次已经试过并失败），
   # 后面补装子包就别再让它耗一遍超时
   if [ -z "$APK_SRC" ] && [ "${APK_TRIED:-0}" -eq 0 ]; then
-    if pkg_install "$@"; then return 0; fi
+    if pkg_install "$@"; then
+      # 本机软件库一路成功时原来什么都不打，屏幕上看不出这一步到底成没成
+      [ "$PKG" = apk ] && log "已从本机软件库装上 $*"
+      return 0
+    fi
     [ "$PKG" = apk ] || return 1
     APK_TRIED=1
     warn "本机软件库 ${APK_LOCAL_WAIT} 秒没响应，改用镜像（${APK_WAIT} 秒/次，总预算 ${APK_BUDGET} 秒）"
@@ -323,6 +327,7 @@ cron_remove() {
 }
 
 if [ "$DO_UNINSTALL" -eq 1 ]; then
+  step "停用定时上报"
   case "$INIT" in
     systemd)
       systemctl disable --now "$SERVICE.timer" >/dev/null 2>&1 || true
@@ -337,6 +342,7 @@ if [ "$DO_UNINSTALL" -eq 1 ]; then
   # 先回面板销号：脚本手里还有令牌，顺手清掉面板那边的读数与令牌，
   # 省得人再回去点一次「停用探针」；连不上就提示手动处理，不中断卸载。
   if [ -f "$STATE_DIR/token" ] && [ -f "$STATE_DIR/base" ]; then
+    step "回面板销号（最多 15 秒）"
     UCODE="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 -X POST \
       -H "Authorization: Bearer $(cat "$STATE_DIR/token")" \
       "$(cat "$STATE_DIR/base")/api/v1/probe/uninstall" 2>/dev/null)" || UCODE=000
@@ -352,14 +358,21 @@ if [ "$DO_UNINSTALL" -eq 1 ]; then
   OWN_VNSTAT=1
   if [ -f "$STATE_DIR/own_vnstat" ]; then
     OWN_VNSTAT="$(cat "$STATE_DIR/own_vnstat" 2>/dev/null || echo 1)"
+  elif [ ! -f "$STATE_DIR/token" ]; then
+    # 连探针令牌都没有：这台机器没装过（或已经卸干净了），它的 vnstat 不是我们装的。
+    # 默认按 1 处理会出大事 —— 卸过一次之后记录没了，再跑一次 --uninstall 就会把
+    # 用户自己的 vnstat 连库一起删掉。
+    OWN_VNSTAT=0
   fi
   case "$OWN_VNSTAT" in 0|1) : ;; *) OWN_VNSTAT=1 ;; esac
 
+  step "清理账本、令牌与上报脚本"
   rm -rf "$STATE_DIR" "$LIB_DIR" /var/lib/cdt-probe
 
   # 安装时给 vnstatd 加的 TZ 环境变量也要撤掉 —— 保留 vnstat 的情况下更不能留，
   # 那会让别人的 vnstat 也按北京时间翻月。撤完必须重启，否则跑着的 vnstatd
   # 还带着旧环境变量，直到下次重启才恢复系统时区。
+  step "撤掉给 vnstatd 加的时区设置"
   VSVC_U="$(vnstat_service 2>/dev/null || true)"
   if [ -n "$VSVC_U" ]; then
     rm -f "/etc/systemd/system/${VSVC_U}.service.d/cdt-probe-tz.conf" 2>/dev/null || true
@@ -394,6 +407,7 @@ if [ "$DO_UNINSTALL" -eq 1 ]; then
 
   if [ "$KEEP_VN" -eq 1 ]; then
     # 安装时把 SaveInterval 调过 1 分钟，保留 vnstat 就把原配置还回去
+    step "还原 vnstat 配置（保留 vnstat）"
     if [ -f "$VNCONF_BAK" ] && [ -f "$VNCONF" ]; then
       cat "$VNCONF_BAK" > "$VNCONF" && rm -f "$VNCONF_BAK"
       UN_VN="${UN_VN}，配置已还原"
@@ -404,12 +418,18 @@ if [ "$DO_UNINSTALL" -eq 1 ]; then
       esac
     fi
   elif command -v vnstat >/dev/null 2>&1; then
+    step "停用 vnstatd"
     VSVC="$(vnstat_service)"
     case "$INIT" in
       systemd) systemctl disable --now "$VSVC" >/dev/null 2>&1 || true ;;
-      openrc)  rc-service "$VSVC" stop >/dev/null 2>&1 || true ;;
+      openrc)
+        rc-service "$VSVC" stop >/dev/null 2>&1 || true
+        # 只 stop 不够：runlevel 里还挂着开机自启，包一删就成了指向空文件的死链
+        rc-update del "$VSVC" default >/dev/null 2>&1 || true
+        ;;
       *)       service "$VSVC" stop >/dev/null 2>&1 || true ;;
     esac
+    step "卸载 vnstat"
     if [ -n "$PKG" ] && pkg_remove vnstat; then
       # Alpine 的服务脚本在 vnstat-openrc 子包里，主包删了它还在 ——
       # 留着的话 rc 会一直报「程序不存在」，也挡着重装
@@ -659,6 +679,7 @@ TZ_STATE="翻月随系统时区"
 apply_vnstat_tz
 
 if [ "$SAVE_INTERVAL" -gt 0 ]; then
+  step "调整落库间隔"
   SAVE_TXT=""
   apply_save_interval "$SAVE_INTERVAL"
   INTERVAL_TXT="${SAVE_TXT:-${SAVE_INTERVAL} 分钟}"
@@ -694,6 +715,7 @@ pick_ifaces() {
   done
 }
 
+step "识别网卡"
 IFACES="$(pick_ifaces)"
 [ -n "$(echo $IFACES | tr -d ' \n')" ] || die "识别不到网卡，请用 --iface 手动指定"
 # 多网卡时 pick_ifaces 逐行输出，这里统一折成一行 CSV
@@ -948,7 +970,7 @@ ask_offset() {
     if [ "${ASK_TO:-0}" -eq 1 ]; then
       # `> ` 没带换行，超时得自己补一行，否则提示会跟提示符挤在一起
       say ""
-      say "  ${ASK_TIMEOUT} 秒无输入，已按回车继续（手填用 --offset）"
+      say "  没收到回车，已按默认值继续（手填用 --offset）"
     fi
     ans="$(printf '%s' "$ans" | tr -d ' \t\r')"
     if [ -z "$ans" ]; then
@@ -993,7 +1015,7 @@ ask_yes() {
   ask
   if [ "${ASK_TO:-0}" -eq 1 ]; then
     say ""
-    say "  ${ASK_TIMEOUT} 秒无输入，已按回车继续（手填用 --offset）"
+    say "  没收到回车，已按默认值继续（手填用 --offset）"
   fi
   case "$(printf '%s' "$ans" | tr -d ' \t\r')" in
     y|Y|yes|YES|Yes|是) return 0 ;;
