@@ -56,8 +56,18 @@ KEEP_VNSTAT=0
 # 默认把 vnstat 的落库间隔从 5 分钟压到 1 分钟：面板读的是数据库，
 # 不落盘就一直看不到新读数。0 = 不动用户配置。
 SAVE_INTERVAL=1
+# 交互等待上限（秒）。终端在、输入却进不来时，不能让安装停在一个提示符上：
+# 超时按「回车」处理，用接口读数继续。
+# stdin 是管道（curl … | sh）时只等 30 秒：新版 sudo 默认 use_pty，会把命令
+# 塞进另一个 pty，键位还挂在原终端上 —— 回显看得见，脚本这边永远收不到，
+# 等 120 秒只是让人对着屏幕干熬。
+if [ -t 0 ]; then ASK_TIMEOUT=120; else ASK_TIMEOUT=30; fi
+READ_T="-t $ASK_TIMEOUT"
 
 log()  { printf '  %s\n' "$*"; }
+# 阶段行：进入每个会卡住的环节先打一行。卡住时最后一行就是卡点，
+# 不用再让人对着空白猜是在装包、起服务还是等输入。
+step() { printf '  · %s\n' "$*"; }
 warn() { printf '  \033[33m!\033[0m %s\n' "$*" >&2; }
 die()  { printf '  \033[31m✗\033[0m %s\n' "$*" >&2; exit 1; }
 # 字节 → GiB 两位小数。与面板同一口径（1024³），不是 1000³。
@@ -160,19 +170,36 @@ pkg_remove() {
 # 所以 apk 的每次调用都套一层 timeout，并给整个换源过程一个总预算。
 ALPINE_MIRRORS="https://mirrors.aliyun.com/alpine https://dl-cdn.alpinelinux.org/alpine"
 ALPINE_CDN="https://dl-cdn.alpinelinux.org/alpine"
-APK_LOCAL_WAIT=12    # 本机软件库：活的镜像一两秒就回，卡住就是不通
-APK_WAIT=20          # 官方源单次调用的上限（秒）
-APK_BUDGET=90        # 换源总预算（秒），超了就别再试，直接报错给手动命令
+APK_LOCAL_WAIT=20    # 本机软件库：取索引 + 下包，慢链路十几秒也算正常，20 秒还没
+                     # 回应就按「不通」处理，去试镜像
+APK_WAIT=20          # 镜像单次调用的上限（秒）
+APK_BUDGET=70        # 单次换源总预算（秒）：够同厂镜像 + 官方 CDN 各试一轮，
+                     # 超了就不再试，直接报错给手动命令——宁可给方法，也不让人干等
 APK_SRC=""           # 最终装上的源，用于结果提示
+APK_TRIED=0          # 已经试过本机软件库且失败：后续子包不再重复等一遍
 
-# 带超时的 apk add（$1 = 秒数）。没有 timeout 命令（极精简的 busybox）时退回裸调用。
+# 带超时的 apk add（$1 = 秒数）。极精简的 busybox 可能没把 timeout 编进去，
+# 那种机器上裸调 apk 又会变成无限等待 —— 自己起个看门狗，到点直接杀。
 apk_run() {
   w="$1"; shift
   if command -v timeout >/dev/null 2>&1; then
     timeout "$w" apk add --no-cache "$@"
-  else
-    apk add --no-cache "$@"
+    return $?
   fi
+  apk add --no-cache "$@" &
+  _apk_pid=$!
+  ( sleep "$w"; kill -9 "$_apk_pid" 2>/dev/null ) >/dev/null 2>&1 &
+  _apk_wd=$!
+  _apk_rc=0
+  wait "$_apk_pid" || _apk_rc=$?
+  kill "$_apk_wd" 2>/dev/null || true
+  return "$_apk_rc"
+}
+
+# 提示里的域名，去掉 https:// 让一行放得下
+host_of() {
+  v="${1#*://}"
+  echo "${v%%/*}"
 }
 
 # /etc/alpine-release 里是 3.20.3 这种，仓库目录是 v3.20；解析不出来就用 latest-stable
@@ -215,16 +242,31 @@ apk_cdn_install() {
     repo_iso="--repositories-file=/dev/null"
   fi
   deadline=$(( $(date +%s) + APK_BUDGET ))
+  # 每次调用前都查预算：一个镜像要打两次（正常验签 + 放行验签），只在轮次
+  # 之间检查的话，慢镜像能把预算吃成两倍。
+  try_apk() {
+    [ "$(date +%s)" -lt "$deadline" ] || return 1
+    apk_run "$APK_WAIT" "$@"
+  }
+  # 补装子包（vnstat-openrc）时会第二次进来，APK_SRC 已有值：先只试那个源，
+  # 省掉一整轮全镜像遍历 —— 总等待时间直接砍一半。
+  if [ -n "$APK_SRC" ]; then
+    if try_apk $repo_iso --repository "$APK_SRC/main" --repository "$APK_SRC/community" "$@" >/dev/null 2>&1 \
+    || try_apk --allow-untrusted $repo_iso --repository "$APK_SRC/main" --repository "$APK_SRC/community" "$@" >/dev/null 2>&1; then
+      return 0
+    fi
+  fi
   for b in "$(alpine_branch)" latest-stable; do
     for m in $ALPINE_MIRRORS; do
-      [ "$(date +%s)" -lt "$deadline" ] || return 1
       main="$m/$b/main"
       comm="$m/$b/community"
-      if apk_run "$APK_WAIT" $repo_iso --repository "$main" --repository "$comm" "$@" >/dev/null 2>&1 \
-      || apk_run "$APK_WAIT" --allow-untrusted $repo_iso --repository "$main" --repository "$comm" "$@" >/dev/null 2>&1; then
+      if try_apk $repo_iso --repository "$main" --repository "$comm" "$@" >/dev/null 2>&1 \
+      || try_apk --allow-untrusted $repo_iso --repository "$main" --repository "$comm" "$@" >/dev/null 2>&1; then
         APK_SRC="$m/$b"
         return 0
       fi
+      # 失败也要留痕：不写的话，用户只看到「装不上」，不知道试过哪些源
+      warn "不可用：$(host_of "$m")/$b"
     done
   done
   return 1
@@ -233,14 +275,16 @@ apk_cdn_install() {
 # 装包：先按本机软件库装，失败再走 Alpine 官方源
 install_pkgs() {
   [ $# -gt 0 ] || return 0
-  # 已经确认本机源不通（APK_SRC 有值），后面补装子包就别再让它耗一遍超时
-  if [ -z "$APK_SRC" ]; then
+  # 已经确认本机源不通（APK_SRC 有值，或上一次已经试过并失败），
+  # 后面补装子包就别再让它耗一遍超时
+  if [ -z "$APK_SRC" ] && [ "${APK_TRIED:-0}" -eq 0 ]; then
     if pkg_install "$@"; then return 0; fi
     [ "$PKG" = apk ] || return 1
-    log "本机软件库装不上，改用 Alpine 官方源…"
+    APK_TRIED=1
+    warn "本机软件库 ${APK_LOCAL_WAIT} 秒没响应，改用镜像（${APK_WAIT} 秒/次，总预算 ${APK_BUDGET} 秒）"
   fi
   if apk_cdn_install "$@"; then
-    log "已从 ${APK_SRC} 装上"
+    log "已从 $(host_of "$APK_SRC")/${APK_SRC##*/} 装上"
     return 0
   fi
   return 1
@@ -404,6 +448,7 @@ fi
 # --------------------------------------------------------------------------
 # 依赖：vnstat + curl + jq
 # --------------------------------------------------------------------------
+step "检查依赖（vnstat / curl / jq）"
 need=""
 command -v vnstat >/dev/null 2>&1 || need="${need:+$need }vnstat"
 command -v curl   >/dev/null 2>&1 || need="${need:+$need }curl"
@@ -417,7 +462,11 @@ if [ -n "$need" ]; then
     fi
     die "缺少$need，且找不到包管理器，请手动安装"
   fi
-  log "安装$need…"
+  if [ "$PKG" = apk ]; then
+    step "装 $need（本机软件库，最多 ${APK_LOCAL_WAIT} 秒）"
+  else
+    step "装 $need…"
+  fi
   # apk 不用单独 update：--no-cache 每次都会现取索引，多这一步只是多一个卡住的点。
   case "$PKG" in
     apt) apt-get update -q -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 \
@@ -426,11 +475,12 @@ if [ -n "$need" ]; then
   if ! install_pkgs $need; then
     case "$PKG" in
       apk)
-        die "安装$need 失败，本机软件库和 Alpine 官方源都不可用。可手动执行：
+        die "装 $need 失败：本机软件库和镜像都不通。先确认这台机器能解析外网
+    （ping -c1 mirrors.aliyun.com），再手动执行：
     apk add --repository $ALPINE_CDN/$(alpine_branch)/main --repository $ALPINE_CDN/$(alpine_branch)/community $need
 然后重跑本命令"
         ;;
-      *) die "安装$need 失败" ;;
+      *) die "装 $need 失败" ;;
     esac
   fi
   for c in $need; do
@@ -442,13 +492,16 @@ fi
 # /etc/init.d/vnstatd，rc-service 无从拉起，vnstatd 不跑库就冻在那一刻，
 # 探针会一直报同一个值，看着在跑其实早瞎了。缺了就补装，失败不中断安装。
 if [ "$PKG" = apk ] && [ ! -f /etc/init.d/vnstatd ] && [ ! -f /etc/init.d/vnstat ]; then
-  install_pkgs vnstat-openrc >/dev/null 2>&1 \
+  # Alpine 把服务脚本拆在子包里，不补装的话 vnstatd 起不来，库会冻住
+  step "补装 vnstat-openrc（服务脚本在这个子包里）"
+  install_pkgs vnstat-openrc \
     || warn "没装上 vnstat-openrc，vnstat 没有服务脚本，需手动启动 vnstatd"
 fi
 VN_VER="$(vnstat --version 2>/dev/null | head -1 | awk '{print $2}')"
 
 # vnstat 的开机自启比什么都重要：只 start 不 enable 的话，重启后它不再累计，
 # 探针会一直上报同一个冻结值，看着在跑其实早就瞎了。
+step "启动 vnstatd"
 VSVC="$(vnstat_service)"
 case "$INIT" in
   systemd)
@@ -601,6 +654,7 @@ apply_save_interval() {
   fi
 }
 
+step "对准北京时间翻月"
 TZ_STATE="翻月随系统时区"
 apply_vnstat_tz
 
@@ -649,6 +703,7 @@ IFACE_CSV="$(echo "$IFACES" | tr ' ' ',')"
 # --------------------------------------------------------------------------
 # 拉配置（顺带验证令牌和面板可达性）
 # --------------------------------------------------------------------------
+step "读取面板配置"
 cfg="$(curl -fsS --max-time 20 -H "Authorization: Bearer $CDT_TOKEN" \
         "$CDT_BASE/api/v1/probe/config" 2>/dev/null)" \
   || die "连不上面板或令牌无效：$CDT_BASE（反代要放行 /api/v1/probe/）"
@@ -771,6 +826,19 @@ esac
 #      而且错误已被重定向掉，用户只看到命令「跑完了」。
 #   2. fd 不能只读打开：`exec 3</dev/tty` 是只读的，随后 printf 写不进去，
 #      set -e 一样会把脚本带走。所以下面每次读写都用 `<>` 现开现关。
+# 新版 sudo 默认 use_pty：它给命令另开一个 pty，子进程的 /dev/tty 就是那个新
+# pty，而键位还挂在用户原来的终端上 —— 提示能打出来，read 永远收不到字。
+# 判据：父进程是 sudo，且与我们的控制终端不是同一个（/proc/<pid>/stat 第 7 列）。
+# 判不出来就返回 1，让下一条路（超时兜底）接手，绝不误伤正常终端。
+tty_nr_of() { awk '{print $7}' "/proc/$1/stat" 2>/dev/null; }
+sudo_pty_split() {
+  [ -r /proc/self/stat ] || return 1
+  [ -n "${PPID:-}" ] && [ -r "/proc/$PPID/stat" ] || return 1
+  [ "$(cat "/proc/$PPID/comm" 2>/dev/null)" = sudo ] || return 1
+  [ -n "$(tty_nr_of $$)" ] || return 1
+  [ "$(tty_nr_of $$)" != "$(tty_nr_of "$PPID")" ]
+}
+
 pick_tty() {
   if [ -c /dev/tty ] && ( : <>/dev/tty ) 2>/dev/null; then
     TTY=/dev/tty
@@ -785,15 +853,18 @@ say() {
   if [ "$TTY" = stdin ]; then printf '%s\n' "$*"; else printf '%s\n' "$*" >"$TTY"; fi
 }
 
-# 读一行到全局 ans。没有终端时返回 1，调用方按「保持默认」处理。
+# 读一行到全局 ans。带 ASK_TIMEOUT 超时：终端还在、但输入进不来时
+# （进程被挂起、读写落到了别的 pts），不能无限等 —— 超时按「回车」处理，
+# 用接口读数把安装走完，绝不把后半段（落盘、装定时）扔在这儿。
+# ASK_TO=1 表示这次是超时/EOF，不是真按了回车，提示语要分开说。
 ask() {
-  ans=""
+  ans=""; ASK_TO=0
   if [ "$TTY" = stdin ]; then
     printf '  > '
-    IFS= read -r ans || return 1
+    IFS= read -r $READ_T ans || { ans=""; ASK_TO=1; }
   else
     printf '  > ' >"$TTY"
-    IFS= read -r ans <"$TTY" || return 1
+    IFS= read -r $READ_T ans <"$TTY" || { ans=""; ASK_TO=1; }
   fi
   return 0
 }
@@ -809,9 +880,24 @@ ask_offset() {
   fi
 
   say ""
+  if sudo_pty_split; then
+    # 键位到不了这里，摆提示符只是让人白等：直接按「回车」处理，并把取值说清楚
+    if [ -n "$API_GB" ] && ! awk -v o="$API_GB" -v q="$QUOTA" 'BEGIN{exit !(q>0 && o>q)}'; then
+      OFFSET="$API_GB"; OFFSET_IS_TOTAL=1
+      warn "sudo 隔开了输入通道（use_pty），直接用接口读数：本月计费 ${API_GB} GB"
+    elif [ -n "$cur" ]; then
+      OFFSET="$cur"
+      warn "sudo 隔开了输入通道（use_pty），沿用当前：本月计费 ${cur_total:-$cur} GB"
+    else
+      warn "sudo 隔开了输入通道（use_pty），本月计费不填"
+    fi
+    say "  要手填本机用量：重跑并加 --offset 12.5"
+    return 0
+  fi
+  step "校准本月用量（${ASK_TIMEOUT} 秒无输入自动继续）"
   if [ -n "$API_GB" ]; then
     say "  接口读数 ${API_GB} GB（本池合计 · ${USE_NOTE} · $(api_age "$API_AT")）"
-    say "  本月计费流量（GB），回车 = ${API_GB}（静置几小时更准）"
+    say "  本月计费流量（GB），回车 = ${API_GB}（实例静置几小时后更准）"
   elif [ -n "$cur" ]; then
     say "  本月计费流量（GB，${USE_NOTE}），回车 = 保留当前 ${cur_total:-$cur}"
   else
@@ -819,7 +905,12 @@ ask_offset() {
   fi
   tries=0
   while [ "$tries" -lt 3 ]; do
-    ask || break
+    ask
+    if [ "${ASK_TO:-0}" -eq 1 ]; then
+      # `> ` 没带换行，超时得自己补一行，否则提示会跟提示符挤在一起
+      say ""
+      say "  ${ASK_TIMEOUT} 秒无输入，已按回车继续（手填用 --offset）"
+    fi
     ans="$(printf '%s' "$ans" | tr -d ' \t\r')"
     if [ -z "$ans" ]; then
       # 回车直接用接口读数：它是最省事的起点，比让人自己去看面板准得多。
@@ -829,6 +920,7 @@ ask_offset() {
         OFFSET_IS_TOTAL=1
       else
         if [ -n "$API_GB" ]; then
+          say ""
           warn "接口读数 ${API_GB} GB 超过本机配额 ${QUOTA} GB（同池多机合计），请手填本机${USE_SHORT}"
         fi
         if [ -n "$cur" ]; then OFFSET="$cur"; fi
@@ -836,13 +928,14 @@ ask_offset() {
       break
     fi
     case "$ans" in
-      *[!0-9.]*) warn "要填数字，单位 GB，例如 12.5"; tries=$((tries + 1)); continue ;;
+      *[!0-9.]*) say ""; warn "要填数字，单位 GB，例如 12.5"; tries=$((tries + 1)); continue ;;
     esac
     over=0
     if awk -v q="$QUOTA" 'BEGIN{exit !(q>0)}'; then
       awk -v o="$ans" -v q="$QUOTA" 'BEGIN{exit !(o<=q)}' || over=1
     fi
     if [ "$over" -eq 1 ]; then
+      say ""
       warn "${ans} GB 超过配额 ${QUOTA} GB，请填本机${USE_SHORT}"
       tries=$((tries + 1))
       continue
@@ -856,9 +949,14 @@ ask_offset() {
 # 是否询问：回车/直接跳过一律按「不改」处理，避免重跑安装的人被一串问题拦住
 ask_yes() {
   if ! pick_tty; then return 1; fi
+  if sudo_pty_split; then return 1; fi
   say ""
   say "  $*"
-  ask || return 1
+  ask
+  if [ "${ASK_TO:-0}" -eq 1 ]; then
+    say ""
+    say "  ${ASK_TIMEOUT} 秒无输入，已按回车继续（手填用 --offset）"
+  fi
   case "$(printf '%s' "$ans" | tr -d ' \t\r')" in
     y|Y|yes|YES|Yes|是) return 0 ;;
     *) return 1 ;;
@@ -932,6 +1030,7 @@ normalize_offset() {
 }
 normalize_offset
 
+step "写入探针配置"
 # --------------------------------------------------------------------------
 # 落盘
 # --------------------------------------------------------------------------
@@ -1160,6 +1259,7 @@ exit 1
 SH
 chmod 755 "$LIB_DIR/report.sh"
 
+step "安装定时上报"
 # --------------------------------------------------------------------------
 # 定时任务
 # --------------------------------------------------------------------------
@@ -1231,6 +1331,7 @@ esac
 # --------------------------------------------------------------------------
 # 首次上报 + 结果
 # --------------------------------------------------------------------------
+step "首次上报"
 RC=0
 REPORT_OUT="$(/bin/sh "$LIB_DIR/report.sh" 2>&1)" || RC=$?
 # 三种「没报成」要分开说：攒数据中、被面板限速、真失败。
