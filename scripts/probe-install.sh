@@ -58,7 +58,6 @@ KEEP_VNSTAT=0
 SAVE_INTERVAL=1
 
 log()  { printf '  %s\n' "$*"; }
-ok()   { printf '  \033[32m✓\033[0m %s\n' "$*"; }
 warn() { printf '  \033[33m!\033[0m %s\n' "$*" >&2; }
 die()  { printf '  \033[31m✗\033[0m %s\n' "$*" >&2; exit 1; }
 # 字节 → GiB 两位小数。与面板同一口径（1024³），不是 1000³。
@@ -278,9 +277,11 @@ if [ "$DO_UNINSTALL" -eq 1 ]; then
       -H "Authorization: Bearer $(cat "$STATE_DIR/token")" \
       "$(cat "$STATE_DIR/base")/api/v1/probe/uninstall" 2>/dev/null)" || UCODE=000
     case "$UCODE" in
-      200) ok "面板记录已清除，令牌失效" ;;
-      *)   warn "面板记录没清掉（HTTP $UCODE），请回面板点「停用探针」" ;;
+      200) UN_PANEL="记录与令牌已清除" ;;
+      *)   UN_PANEL="没清掉（HTTP $UCODE），请回面板点「停用探针」" ;;
     esac
+  else
+    UN_PANEL="没有本地令牌，跳过（面板上如还有记录请手动停用）"
   fi
 
   # vnstat 的归属要在删 STATE_DIR 之前读出来
@@ -291,7 +292,6 @@ if [ "$DO_UNINSTALL" -eq 1 ]; then
   case "$OWN_VNSTAT" in 0|1) : ;; *) OWN_VNSTAT=1 ;; esac
 
   rm -rf "$STATE_DIR" "$LIB_DIR" /var/lib/cdt-probe
-  ok "本地账本与令牌已清除"
 
   # 安装时给 vnstatd 加的 TZ 环境变量也要撤掉 —— 保留 vnstat 的情况下更不能留，
   # 那会让别人的 vnstat 也按北京时间翻月。撤完必须重启，否则跑着的 vnstatd
@@ -319,19 +319,20 @@ if [ "$DO_UNINSTALL" -eq 1 ]; then
   # 安装前机器上就有 vnstat 的（own_vnstat=0）默认保留 —— 那不是我们的东西，
   # 连库一起删会把别人几个月的监控数据抹掉。
   KEEP_VN=0
+  UN_VN="未安装（跳过）"
   if [ "$KEEP_VNSTAT" -eq 1 ]; then
     KEEP_VN=1
-    log "按 --keep-vnstat，保留 vnstat"
+    UN_VN="保留（--keep-vnstat）"
   elif [ "$OWN_VNSTAT" -eq 0 ]; then
     KEEP_VN=1
-    log "vnstat 是原有的，保留"
+    UN_VN="保留（装探针之前就有）"
   fi
 
   if [ "$KEEP_VN" -eq 1 ]; then
     # 安装时把 SaveInterval 调过 1 分钟，保留 vnstat 就把原配置还回去
     if [ -f "$VNCONF_BAK" ] && [ -f "$VNCONF" ]; then
-      cat "$VNCONF_BAK" > "$VNCONF" && rm -f "$VNCONF_BAK" \
-        && ok "vnstat 配置已还原"
+      cat "$VNCONF_BAK" > "$VNCONF" && rm -f "$VNCONF_BAK"
+      UN_VN="${UN_VN}，配置已还原"
       case "$INIT" in
         systemd) systemctl restart "$(vnstat_service)" >/dev/null 2>&1 || true ;;
         openrc)  rc-service "$(vnstat_service)" restart >/dev/null 2>&1 || true ;;
@@ -353,7 +354,7 @@ if [ "$DO_UNINSTALL" -eq 1 ]; then
         pkg_remove vnstat-openrc >/dev/null 2>&1 || true
         rm -f /etc/init.d/vnstatd /etc/conf.d/vnstatd 2>/dev/null || true
       fi
-      ok "vnstat 已卸载"
+      UN_VN="已移除（含数据与配置）"
       # 数据目录先停服务再删，否则 vnstatd 可能把文件又写回来
       rm -rf /var/lib/vnstat /var/lib/vnstat5 /var/lib/vnstat6
       # apk 删包时会保留被改过的 conffile（我们改过 SaveInterval），
@@ -362,10 +363,15 @@ if [ "$DO_UNINSTALL" -eq 1 ]; then
     else
       # 包没删掉就别动库和配置：vnstat 还在，删了等于把历史记录抹掉，
       # 而且它下次启动会拿默认配置从头记，比不卸载还糟。
-      warn "vnstat 卸载失败，请手动执行：apt purge vnstat（或 apk del / dnf remove）"
+      UN_VN="卸载失败，请手动：apt purge vnstat（或 apk del / dnf remove）"
     fi
   fi
-  ok "探针已卸载"
+  echo
+  echo "  ── 已卸载 ──"
+  echo "  面板    ${UN_PANEL}"
+  echo "  vnstat  ${UN_VN}"
+  echo "  本地    定时任务 · 账本 · 令牌 已清除"
+  echo
   exit 0
 fi
 
@@ -415,13 +421,10 @@ fi
 # /etc/init.d/vnstatd，rc-service 无从拉起，vnstatd 不跑库就冻在那一刻，
 # 探针会一直报同一个值，看着在跑其实早瞎了。缺了就补装，失败不中断安装。
 if [ "$PKG" = apk ] && [ ! -f /etc/init.d/vnstatd ] && [ ! -f /etc/init.d/vnstat ]; then
-  if install_pkgs vnstat-openrc; then
-    log "已补装 vnstat-openrc（Alpine 的服务脚本在这个子包里）"
-  else
-    warn "没装上 vnstat-openrc，vnstat 没有服务脚本，需手动启动 vnstatd"
-  fi
+  install_pkgs vnstat-openrc >/dev/null 2>&1 \
+    || warn "没装上 vnstat-openrc，vnstat 没有服务脚本，需手动启动 vnstatd"
 fi
-ok "vnstat $(vnstat --version 2>/dev/null | head -1 | awk '{print $2}')"
+VN_VER="$(vnstat --version 2>/dev/null | head -1 | awk '{print $2}')"
 
 # vnstat 的开机自启比什么都重要：只 start 不 enable 的话，重启后它不再累计，
 # 探针会一直上报同一个冻结值，看着在跑其实早就瞎了。
@@ -438,7 +441,6 @@ case "$INIT" in
     service "$VSVC" start >/dev/null 2>&1 || warn "vnstat 服务启动失败，稍后手动确认"
     ;;
 esac
-ok "vnstat 服务已就绪（$VSVC）"
 
 # vnstat 2.x 把「落库」交给 vnstatd 守护进程（SaveInterval 默认 5 分钟），命令行
 # 的 --update / -u 在 2.x 上已经被移除 —— 之前这里写 `vnstat --update || vnstat -u`，
@@ -466,9 +468,10 @@ if ! vnstat_daemon_ok; then
   sleep 2
 fi
 if vnstat_daemon_ok; then
-  log "vnstatd 正在运行"
+  VN_RUN="运行中"
 else
-  warn "vnstatd 没在运行，vnstat 不会累计（先手动 systemctl restart $VSVC 看看）"
+  VN_RUN="未运行"
+  warn "vnstatd 没在运行，vnstat 不会累计（先手动 restart $VSVC 看看）"
 fi
 
 # --------------------------------------------------------------------------
@@ -536,13 +539,12 @@ EOF
           || printf 'export TZ=%s\n' "$tz" >> "$conf"
         restart_vnstat
       else
-        log "没有 /etc/conf.d，翻月跟随系统时区（要 0 点对齐请把系统时区设为 Asia/Shanghai）"
         return 0
       fi
       ;;
     *) return 0 ;;
   esac
-  ok "vnstat 翻月已对齐北京时间（TZ=${tz}），与面板口径一致"
+  TZ_STATE="北京时间翻月"
 }
 
 apply_save_interval() {
@@ -554,7 +556,6 @@ apply_save_interval() {
   cur="$(sed -n 's/^[[:space:]]*SaveInterval[[:space:]][[:space:]]*\([0-9][0-9]*\).*/\1/p' "$VNCONF" | tail -1)"
   [ -n "$cur" ] || cur=5
   if [ "$cur" = "$want" ]; then
-    log "SaveInterval 已经是 ${want} 分钟，不用改"
     return 0
   fi
   # 备份只做一次：重复安装时别拿「已经改成 1 的配置」覆盖掉原始配置
@@ -572,23 +573,23 @@ apply_save_interval() {
     cat "$VNCONF.cdt-tmp" > "$VNCONF"   # 覆盖写回，保留原 inode 与权限
     rm -f "$VNCONF.cdt-tmp"
     restart_vnstat || warn "vnstat 重启失败，新间隔要等下次重启才生效"
-    ok "SaveInterval：${cur} → ${want} 分钟（原配置备份在 $VNCONF_BAK）"
+    SAVE_TXT="${cur} → ${want} 分钟"
   else
     rm -f "$VNCONF.cdt-tmp"
     warn "改写 $VNCONF 失败，SaveInterval 保持 ${cur} 分钟"
   fi
 }
 
+TZ_STATE="翻月随系统时区"
 apply_vnstat_tz
 
 if [ "$SAVE_INTERVAL" -gt 0 ]; then
+  SAVE_TXT=""
   apply_save_interval "$SAVE_INTERVAL"
-  INTERVAL_TXT="${SAVE_INTERVAL} 分钟"
+  INTERVAL_TXT="${SAVE_TXT:-${SAVE_INTERVAL} 分钟}"
 else
-  log "按 --no-save-interval 要求，不动 vnstat 配置（落库间隔保持 ${VNCONF##*/} 里的值）"
-  INTERVAL_TXT="5 分钟（默认值，未修改）"
+  INTERVAL_TXT="5 分钟·未改"
 fi
-log "落库间隔 ${INTERVAL_TXT}：首次上报最多等这么久就有本月读数"
 
 # --------------------------------------------------------------------------
 # 网卡
@@ -623,7 +624,6 @@ IFACES="$(pick_ifaces)"
 # 多网卡时 pick_ifaces 逐行输出，这里统一折成一行 CSV
 IFACES="$(echo $IFACES)"
 IFACE_CSV="$(echo "$IFACES" | tr ' ' ',')"
-ok "统计网卡：$IFACE_CSV"
 
 # --------------------------------------------------------------------------
 # 拉配置（顺带验证令牌和面板可达性）
@@ -645,8 +645,6 @@ INTERVAL="$(cfg_get interval)"
 [ -n "$QUOTA" ] || QUOTA=0
 
 if [ "$POOL" = "china" ]; then POOL_CN="国内池"; else POOL_CN="海外池"; fi
-log "实例：${LABEL:-未知}（$(cfg_get region_id)，${POOL_CN} ${QUOTA} GB/月）"
-log "口径：${MODE_LABEL}"
 
 # 官方接口最近一次读数，修正交互里给人做参考。优先用面板给的文本（接口几位
 # 小数就几位，不经 jq 重新格式化），拿不到才退回数值字段。
@@ -778,7 +776,7 @@ ask_offset() {
 
   say ""
   if [ -n "$API_GB" ]; then
-    say "  接口读数 ${API_GB} GB（$(api_age "$API_AT")；静置几小时或用其他探针的值更准）"
+    say "  接口读数 ${API_GB} GB · $(api_age "$API_AT")（静置几小时或用其他探针的值更准）"
     say "  本月已用总量（GB），回车 = ${API_GB}"
   elif [ -n "$cur" ]; then
     say "  本月已用总量（GB），回车 = 保留当前 ${cur_total:-$cur}"
@@ -851,7 +849,6 @@ if [ "$OFFSET_SET" -eq 0 ]; then
       "$STATE_FILE" 2>/dev/null || true)"
     if [ -n "$KEPT" ] && [ "$KEPT_KIND" != "diff" ]; then
       KEPT="$(awk -v t="$KEPT" -v b="$BASE_GB" 'BEGIN{v=t-b; if(v<0)v=0; printf "%.2f", v}')"
-      log "旧账本按总量记，已折算成补差 ${KEPT} GB"
     fi
   fi
   if [ "$INSTALLED" -eq 1 ]; then
@@ -861,11 +858,8 @@ if [ "$OFFSET_SET" -eq 0 ]; then
     KEPT_TOTAL=""
     if [ -n "$KEPT" ]; then
       KEPT_TOTAL="$(awk -v o="$KEPT" -v b="$BASE_GB" 'BEGIN{printf "%.2f", o + b}')"
-      ok "探针已安装，本月总量 ${KEPT_TOTAL} GB"
-    else
-      log "探针已安装，本月还没设修正值"
     fi
-    if ask_yes "是否修改本月总量？（y = 修改，回车 = 保持现状）"; then
+    if ask_yes "本月总量 ${KEPT_TOTAL:-未设} GB，要改吗？（y = 改，回车 = 不改）"; then
       ask_offset "$KEPT" "$KEPT_TOTAL" || true
     elif [ -n "$KEPT" ]; then
       OFFSET="$KEPT"
@@ -897,11 +891,6 @@ normalize_offset() {
       if (v < 0) v = 0
       printf "%.2f", v
     }')"
-    if awk -v v="$OFFSET" 'BEGIN{exit !(v>0)}'; then
-      log "本月总量 ${OFFSET_TOTAL} GB，补差 ${OFFSET} GB"
-    else
-      log "本月总量 ${OFFSET_TOTAL} GB，不补差"
-    fi
   else
     # 回车保留的旧差值：总量要加回 vnstat 已记的部分，只用于提示
     OFFSET_TOTAL="$(awk -v o="$OFFSET" -v b="$BASE_GB" 'BEGIN{printf "%.2f", o + b}')"
@@ -912,11 +901,6 @@ normalize_offset
 # --------------------------------------------------------------------------
 # 落盘
 # --------------------------------------------------------------------------
-# Alpine 基础镜像不带 tzdata：不提示的话，月初翻月那 8 小时会被静默按 UTC 算
-if [ ! -f /usr/share/zoneinfo/Asia/Shanghai ]; then
-  log "系统没有 tzdata，月份按 UTC+8 推算（要严格一致可 apk add tzdata）"
-fi
-
 # vnstat 的归属要在写 token 之前定：有 own_vnstat 记录就沿用，
 # 老版本探针没这条记录（但有 token）说明 vnstat 就是它装的 —— 卸载才敢删。
 # 只有「探针是新的、vnstat 又早就在机器上」这一种情况记 0，卸载时保留。
@@ -939,11 +923,9 @@ printf '%s' "$CDT_TOKEN" > "$STATE_DIR/token"
 printf '%s' "$CDT_BASE"  > "$STATE_DIR/base"
 printf '%s' "$IFACE_CSV" > "$STATE_DIR/iface"
 chmod 600 "$STATE_DIR/token" "$STATE_DIR/base" "$STATE_DIR/iface" "$STATE_DIR/own_vnstat"
-ok "令牌已写入 $STATE_DIR/token（0600）"
 
 if [ "$DO_RESET" -eq 1 ]; then
   rm -f "$STATE_FILE"
-  ok "本地账本已清空"
 fi
 
 if [ ! -f "$STATE_FILE" ]; then
@@ -966,9 +948,6 @@ else
   else
     rm -f "$tmp_state"
   fi
-fi
-if awk -v o="$OFFSET" 'BEGIN{exit !(o>0)}'; then
-  ok "本月总量 ${OFFSET_TOTAL} GB，补差 ${OFFSET} GB（本月生效，跨月失效）"
 fi
 
 # --------------------------------------------------------------------------
@@ -1080,7 +1059,7 @@ if [ "$SEEN" -eq 0 ]; then
   #    不用干等 5 分钟；
   # 2. 之前已经报过 —— 没数据只能是 vnstat 挂了或库被清，这时候报修正值等于
   #    谎报「用量没涨」，直接跳过，5 分钟后面板自动回退纯 API。
-  if [ "$PEAK" = "0" ] && awk -v o="$OFFSET" 'BEGIN{exit !(o>0)}'; then
+  if awk -v p="$PEAK" 'BEGIN{exit !(p==0)}' && awk -v o="$OFFSET" 'BEGIN{exit !(o>0)}'; then
     echo "vnstat 还没攒到本月数据，先按账本补差 ${OFFSET} GB 上报（累计从 0 起算）" >&2
   else
     echo "vnstat 暂时没有本月数据，跳过本次上报" >&2
@@ -1170,9 +1149,9 @@ EOF
 Description=CDT-Management traffic probe timer
 
 [Timer]
-OnBootSec=2min
+OnBootSec=30s
 OnUnitActiveSec=${INTERVAL}s
-AccuracySec=30s
+AccuracySec=5s
 Unit=$SERVICE.service
 
 [Install]
@@ -1180,7 +1159,7 @@ WantedBy=timers.target
 EOF
     systemctl daemon-reload >/dev/null 2>&1
     systemctl enable --now "$SERVICE.timer" >/dev/null 2>&1 || die "定时器启动失败"
-    ok "每 ${INTERVAL} 秒上报一次（systemd timer）"
+    SCHED_TXT="每 ${INTERVAL} 秒（timer）"
     ;;
   *)
     MIN=$((INTERVAL / 60))
@@ -1211,51 +1190,45 @@ EOF
     if command -v pgrep >/dev/null 2>&1 && ! pgrep -x crond >/dev/null 2>&1; then
       warn "crond 没在运行，定时上报不会触发（手动 rc-service crond start，或装上 busybox-initscripts）"
     fi
-    ok "每 ${MIN} 分钟上报一次（cron）"
+    SCHED_TXT="每 ${MIN} 分钟（cron）"
     ;;
 esac
 
 # --------------------------------------------------------------------------
-# 首次上报 + 自检
+# 首次上报 + 结果
 # --------------------------------------------------------------------------
-echo
-log "首次上报…"
 RC=0
-if /bin/sh "$LIB_DIR/report.sh"; then RC=0; else RC=$?; fi
+REPORT_OUT="$(/bin/sh "$LIB_DIR/report.sh" 2>&1)" || RC=$?
 # 三种「没报成」要分开说：攒数据中、被面板限速、真失败。
-# 以前一律打「✓ 上报成功」，跟上面的「跳过本次上报」自相矛盾。
 case "$RC" in
-  0) ok "上报成功" ;;
-  2) warn "vnstat 还没攒到本月数据，本次未上报；落库间隔 ${INTERVAL_TXT}，稍后自动补上" ;;
-  3) log "面板刚收过同样的读数，本次跳过（正常）" ;;
-  *) warn "首次上报未成功，看日志：journalctl -u $SERVICE -n 30（systemd）/ logread（Alpine）" ;;
+  0) REPORT_TXT="首次成功" ;;
+  2) REPORT_TXT="首次未上报（vnstat 还没数据，稍后自动补）" ;;
+  3) REPORT_TXT="首次跳过（面板刚收过同样读数）" ;;
+  *) REPORT_TXT="首次失败：$(printf '%s' "$REPORT_OUT" | tail -1)" ;;
 esac
 
-echo
-echo "  ── 当前状态 ──"
-log "实例：${LABEL:-未知}（${POOL_CN}，配额 ${QUOTA} GB）"
-log "网卡：$IFACE_CSV"
-log "口径：${MODE_LABEL}"
+# 本月读数
+S_RX=0; S_TX=0; S_SEEN=0
 if command -v vnstat >/dev/null 2>&1; then
-  # 只报「出站 / 入站 / 合计」三个 GB 数。原来直接把 vnstat -m 那一行打印出来，
-  # 混着 MiB、KiB 和 kbit/s 速率，速率对判定毫无用处，还容易让人以为单位算错。
-  S_RX=0; S_TX=0; S_SEEN=0
   read -r S_RX S_TX S_SEEN <<EOF
 $(vnstat_month_bytes)
 EOF
-  if [ "${S_SEEN:-0}" -eq 0 ] || { [ "${S_RX:-0}" -eq 0 ] && [ "${S_TX:-0}" -eq 0 ]; }; then
-    # 刚装好还没到第一个落库周期时库是空的（周期见 SaveInterval，安装时已压到 1 分钟）。
-    log "vnstat 本月（北京时间）：暂无数据（落库间隔 ${INTERVAL_TXT}，稍后自动出现）"
-  else
-    log "vnstat 本月（北京时间）：出站 $(gb_of "$S_TX") GB · 入站 $(gb_of "$S_RX") GB · 合计 $(gb_of "$((S_RX + S_TX))") GB"
-  fi
 fi
-log "账本：$STATE_FILE"
-if awk -v o="$OFFSET" 'BEGIN{exit !(o>0)}'; then
-  log "本月总量：${OFFSET_TOTAL} GB（vnstat ${BASE_GB} + 补差 ${OFFSET}）"
+if [ "${S_SEEN:-0}" -eq 0 ] || { [ "${S_RX:-0}" -eq 0 ] && [ "${S_TX:-0}" -eq 0 ]; }; then
+  MONTH_TXT="暂无数据（落库 ${INTERVAL_TXT}，稍后出现）"
+elif awk -v o="$OFFSET" 'BEGIN{exit !(o>0)}'; then
+  MONTH_TXT="合计 $(gb_of "$((S_RX + S_TX))") GB（出站 $(gb_of "$S_TX") · 入站 $(gb_of "$S_RX")）· 补差 ${OFFSET} GB"
 else
-  log "本月总量：以 vnstat 读数为准（无补差）"
+  MONTH_TXT="合计 $(gb_of "$((S_RX + S_TX))") GB（出站 $(gb_of "$S_TX") · 入站 $(gb_of "$S_RX")）"
 fi
+
 echo
-echo "  探针已就绪。面板上那条实例的流量会开始显示「API / vnstat」两个数，"
-echo "  判定值取两者较大的那个；vnstat 超过 5 分钟没上报就自动回退到纯 API。"
+echo "  ── 安装完成 ──"
+if awk -v q="$QUOTA" 'BEGIN{exit !(q>0)}'; then QUOTA_TXT=" · ${QUOTA} GB/月"; else QUOTA_TXT=""; fi
+if [ -z "$MODE_LABEL" ]; then MODE_TXT=""; else MODE_TXT=" · ${MODE_LABEL}"; fi
+echo "  实例    ${LABEL:-未知} · ${POOL_CN}${QUOTA_TXT}"
+echo "  网卡    ${IFACE_CSV}${MODE_TXT}"
+echo "  vnstat  ${VN_VER} · ${VN_RUN} · 落库 ${INTERVAL_TXT} · ${TZ_STATE}"
+echo "  本月    ${MONTH_TXT}"
+echo "  上报    ${SCHED_TXT} · ${REPORT_TXT}"
+echo
