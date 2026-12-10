@@ -83,12 +83,28 @@ if command -v timeout >/dev/null 2>&1; then
   if timeout --foreground 0 true >/dev/null 2>&1; then TIMEOUT_FG="--foreground"; fi
 fi
 
+# ---- 颜色 ----------------------------------------------------------------
+# 只上「一点点」，四色封顶：阶段行的圆点压暗、成功绿勾、警告琥珀、失败红叉，
+# 再加两处摘要标题染绿。正文、数值、提示符一律不染色。
+# 只在真终端开色：重定向到文件/日志时纯文本，NO_COLOR / TERM=dumb 也能关。
+# 用 printf 生成真实 ESC 字节，而不是把 \033 塞进变量的格式串 —— 那样
+# 内容里出现 % 或 \ 会被 printf 当格式解析。
+if [ -t 1 ] && [ "${TERM:-}" != "dumb" ] && [ -z "${NO_COLOR:-}" ]; then
+  _esc="$(printf '\033')"
+  C_R="${_esc}[0m";  C_DIM="${_esc}[2m"; C_G="${_esc}[32m"
+  C_Y="${_esc}[33m"; C_RD="${_esc}[31m"
+else
+  C_R=""; C_DIM=""; C_G=""; C_Y=""; C_RD=""
+fi
+unset _esc
+
 log()  { printf '  %s\n' "$*"; }
 # 阶段行：进入每个会卡住的环节先打一行。卡住时最后一行就是卡点，
 # 不用再让人对着空白猜是在装包、起服务还是等输入。
-step() { printf '  · %s\n' "$*"; }
-warn() { printf '  \033[33m!\033[0m %s\n' "$*" >&2; }
-die()  { printf '  \033[31m✗\033[0m %s\n' "$*" >&2; exit 1; }
+step() { printf '  %s·%s %s\n' "$C_DIM" "$C_R" "$*"; }
+ok()   { printf '  %s✓%s %s\n' "$C_G" "$C_R" "$*"; }
+warn() { printf '  %s!%s %s\n' "$C_Y" "$C_R" "$*" >&2; }
+die()  { printf '  %s✗%s %s\n' "$C_RD" "$C_R" "$*" >&2; exit 1; }
 # 字节 → GiB 两位小数。与面板同一口径（1024³），不是 1000³。
 gb_of() { awk -v b="${1:-0}" 'BEGIN{printf "%.2f", b / 1073741824}'; }
 
@@ -299,7 +315,7 @@ install_pkgs() {
   if [ -z "$APK_SRC" ] && [ "${APK_TRIED:-0}" -eq 0 ]; then
     if pkg_install "$@"; then
       # 本机软件库一路成功时原来什么都不打，屏幕上看不出这一步到底成没成
-      [ "$PKG" = apk ] && log "已从本机软件库装上 $*"
+      [ "$PKG" = apk ] && ok "已从本机软件库装上 $*"
       return 0
     fi
     [ "$PKG" = apk ] || return 1
@@ -307,7 +323,7 @@ install_pkgs() {
     warn "本机软件库 ${APK_LOCAL_WAIT} 秒没响应，改用镜像（${APK_WAIT} 秒/次，总预算 ${APK_BUDGET} 秒）"
   fi
   if apk_cdn_install "$@"; then
-    log "已从 $(host_of "$APK_SRC")/${APK_SRC##*/} 装上"
+    ok "已从 $(host_of "$APK_SRC")/${APK_SRC##*/} 装上"
     return 0
   fi
   return 1
@@ -470,10 +486,10 @@ if [ "$DO_UNINSTALL" -eq 1 ]; then
     fi
   fi
   echo
-  echo "  ── 已卸载 ──"
-  echo "  面板    ${UN_PANEL}"
-  echo "  vnstat  ${UN_VN}"
-  echo "  本地    定时任务 · 账本 · 令牌 已清除"
+  printf '  %s── 已卸载 ──%s\n' "$C_G" "$C_R"
+  printf '  %s面板%s    %s\n'  "$C_DIM" "$C_R" "${UN_PANEL}"
+  printf '  %svnstat%s  %s\n'  "$C_DIM" "$C_R" "${UN_VN}"
+  printf '  %s本地%s    %s\n'  "$C_DIM" "$C_R" "定时任务 · 账本 · 令牌 已清除"
   echo
   exit 0
 fi
@@ -1499,12 +1515,12 @@ else
 fi
 
 echo
-echo "  ── 安装完成 ──"
+printf '  %s── 安装完成 ──%s\n' "$C_G" "$C_R"
 if awk -v q="$QUOTA" 'BEGIN{exit !(q>0)}'; then QUOTA_TXT=" · ${QUOTA} GB/月"; else QUOTA_TXT=""; fi
 if [ -z "$MODE_LABEL" ]; then MODE_TXT=""; else MODE_TXT=" · ${MODE_LABEL}（${USE_NOTE}）"; fi
-echo "  实例    ${LABEL:-未知} · ${POOL_CN}${QUOTA_TXT}"
-echo "  网卡    ${IFACE_CSV}${MODE_TXT}"
-echo "  vnstat  ${VN_VER} · ${VN_RUN} · 落库 ${INTERVAL_TXT} · ${TZ_STATE}"
-echo "  本月    ${MONTH_TXT}"
-echo "  上报    ${SCHED_TXT} · ${REPORT_TXT}"
+printf '  %s实例%s    %s\n'   "$C_DIM" "$C_R" "${LABEL:-未知} · ${POOL_CN}${QUOTA_TXT}"
+printf '  %s网卡%s    %s\n'   "$C_DIM" "$C_R" "${IFACE_CSV}${MODE_TXT}"
+printf '  %svnstat%s  %s\n'   "$C_DIM" "$C_R" "${VN_VER} · ${VN_RUN} · 落库 ${INTERVAL_TXT} · ${TZ_STATE}"
+printf '  %s本月%s    %s\n'   "$C_DIM" "$C_R" "${MONTH_TXT}"
+printf '  %s上报%s    %s\n'   "$C_DIM" "$C_R" "${SCHED_TXT} · ${REPORT_TXT}"
 echo
