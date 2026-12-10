@@ -3,7 +3,7 @@ import { Check, ChevronDown, Copy, LoaderCircle, Radar, TriangleAlert } from 'lu
 import { api, del, post } from '../api'
 import type { NetMode, Server } from '../types'
 import { monthDayTimeText } from '../time'
-import { Segmented } from './ui'
+import { Segmented, gb } from './ui'
 
 /** 公网计费口径：探针按它决定「出方向」还是「出入取大」。 */
 const NET_MODE_OPTIONS: { value: NetMode; label: string }[] = [
@@ -197,7 +197,7 @@ export default function ProbeCard({
                 最近上报：{probe?.last_at ? monthDayTimeText(probe.last_at) : '还没上报过'}
               </span>
               {probe?.probe_gb !== null && probe?.probe_gb !== undefined && (
-                <span>探针读数：{probe.probe_gb.toFixed(2)} GB</span>
+                <span>探针读数：{gb(probe.probe_gb)} GB</span>
               )}
             </div>
           )}

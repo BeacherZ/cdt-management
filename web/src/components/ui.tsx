@@ -259,7 +259,7 @@ export function Meter({
   const probeText =
     probe === null || probe === undefined
       ? ''
-      : `（api ${api === null || api === undefined ? '—' : api.toFixed(2)} / vnstat ${probe.toFixed(2)}${probeStale ? ' · 已过期' : ''}）`
+      : `（api ${api === null || api === undefined ? '—' : gb(api)} / vnstat ${gb(probe)}${probeStale ? ' · 已过期' : ''}）`
   // 紧凑模式是概览表格那种一百来像素宽的列，括号塞进去只会被截断，
   // 所以那里不画，改成并进悬停提示 —— 细节留给实例卡片。
   const labelTitle =
@@ -276,7 +276,7 @@ export function Meter({
       {/* 自己的 title 会盖住外层，所以悬停这行数字给的是包信息，不是阈值信息 */}
       <div className="meter-labels" title={labelTitle}>
         <span className="meter-used">
-          {used === null ? '未读取' : `${used.toFixed(2)} GB`}
+          {used === null ? '未读取' : `${gb(used)} GB`}
           {/* 探针读数直接跟在判定值后面，不另起一行：卡片高度不变，
               又能一眼看出「这个数为什么比控制台高」。 */}
           {!compact && probeText && (
@@ -416,6 +416,15 @@ export function Modal({
       </div>
     </div>
   )
+}
+
+/** 流量读数统一走这里：先按百分位取整再 toFixed，别直接 toFixed(2)。
+ *  `8.155` 在二进制里是 `8.154999…`，直接 toFixed 会截成 `8.15`；同一份读数
+ *  在实例卡片、实例设置、脚本回执里必须是同一个数，所以只留这一个入口。 */
+export function gb(value: number | null | undefined, digits = 2): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return '—'
+  const base = 10 ** digits
+  return (Math.round(value * base) / base).toFixed(digits)
 }
 
 /* -------------------------------------------------------------- 金额 */

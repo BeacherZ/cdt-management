@@ -27,6 +27,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import logging
+import math
 import secrets
 import time
 from typing import Any
@@ -339,8 +340,14 @@ def describe(server: dict[str, Any]) -> dict[str, Any]:
     # 但手工改过库、或旧版本留下的字符串会让 float() 直接抛。
     raw_probe = server.get("traffic_probe_gb")
     try:
-        probe_gb = None if raw_probe is None else round(float(raw_probe), 3)
+        probe_gb = None if raw_probe is None else float(raw_probe)
     except (TypeError, ValueError):
+        probe_gb = None
+    # 这里**不做四舍五入**：实例卡片读的是 traffic_probe_gb 原值，这一侧若先
+    # round(,3)，同一份读数会先被压成 8.155、再在前端取两位，和卡片差 0.01。
+    # 只挡 NaN/Inf —— 它们序列化成 JSON 是非法的，会把整个详情接口打挂。
+    # 显示精度统一交给前端 gb()，读数本身（含 vnstat 折算）保持原值。
+    if probe_gb is not None and not math.isfinite(probe_gb):
         probe_gb = None
     return {
         "enabled": enabled,

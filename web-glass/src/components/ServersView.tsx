@@ -36,6 +36,7 @@ import {
   Empty,
   Meter,
   OwnerIcon,
+  gb,
   money,
   statusLabel,
   statusTone,
@@ -572,12 +573,12 @@ function ServerTable({
                         : `CDT api ${
                             server.traffic_api_gb == null
                               ? '—'
-                              : server.traffic_api_gb.toFixed(1)
-                          } GB / vnstat ${server.traffic_probe_gb.toFixed(1)} GB`
+                              : gb(server.traffic_api_gb)
+                          } GB / vnstat ${gb(server.traffic_probe_gb)} GB`
                     }
                   >
                     <span className="server-table-mono">
-                      {(server.traffic_used ?? 0).toFixed(1)}
+                      {gb(server.traffic_used ?? 0)}
                     </span>
                     <span className="server-table-muted"> / {server.quota_gb} GB</span>
                     {(server.traffic_used ?? 0) >= server.threshold_gb && (
