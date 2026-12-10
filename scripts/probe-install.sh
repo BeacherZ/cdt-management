@@ -221,9 +221,10 @@ if [ "$DO_UNINSTALL" -eq 1 ]; then
     rm -f "/etc/systemd/system/${VSVC_U}.service.d/cdt-probe-tz.conf" 2>/dev/null || true
     rmdir "/etc/systemd/system/${VSVC_U}.service.d" 2>/dev/null || true
     systemctl daemon-reload >/dev/null 2>&1 || true
-    if [ -f "/etc/conf.d/$VSVC_U" ] && grep -q '^export TZ=Asia/Shanghai$' "/etc/conf.d/$VSVC_U" 2>/dev/null; then
+    # 安装时可能写的是 Asia/Shanghai，也可能是没有 tzdata 时的 UTC-8，两种都撤
+    if [ -f "/etc/conf.d/$VSVC_U" ] && grep -qE '^export TZ=(Asia/Shanghai|UTC-8)$' "/etc/conf.d/$VSVC_U" 2>/dev/null; then
       tmp_tz="$(mktemp)"
-      grep -v '^export TZ=Asia/Shanghai$' "/etc/conf.d/$VSVC_U" > "$tmp_tz" 2>/dev/null || true
+      grep -vE '^export TZ=(Asia/Shanghai|UTC-8)$' "/etc/conf.d/$VSVC_U" > "$tmp_tz" 2>/dev/null || true
       cat "$tmp_tz" > "/etc/conf.d/$VSVC_U" && rm -f "$tmp_tz"
     fi
     # 下面要删包的话这次重启是白费，但只多几毫秒；保留 vnstat 时它是必要的
@@ -384,9 +385,14 @@ restart_vnstat() {
 # vnstat 没有时区配置项，只能给守护进程加环境变量 TZ（vnstat 2.x 的 --utc 是反方向，
 # 帮不上忙）。改了之后历史桶不会重算，从下一个整点起按新时区归类。
 apply_vnstat_tz() {
-  if [ ! -f /usr/share/zoneinfo/Asia/Shanghai ]; then
-    warn "系统没有 tzdata，vnstat 只能按系统时区翻月（要 0 点对齐：apk add tzdata 后重跑）"
-    return 0
+  # 有 tzdata 就用 Asia/Shanghai；没有（Alpine 常见）就用 POSIX 时区串 UTC-8 ——
+  # POSIX 里符号是反的，UTC-8 表示 UTC+8，不依赖 zoneinfo 文件。
+  # 早先这里是「没 tzdata 就跳过」，结果 vnstat 按 UTC 翻月、北京时间 8 点才清零，
+  # 月初 8 小时全错，正是要避免的那种情况。
+  if [ -f /usr/share/zoneinfo/Asia/Shanghai ]; then
+    tz="Asia/Shanghai"
+  else
+    tz="UTC-8"
   fi
   [ -n "$VSVC" ] || return 0
   case "$INIT" in
@@ -394,11 +400,11 @@ apply_vnstat_tz() {
       command -v systemctl >/dev/null 2>&1 || return 0
       d="/etc/systemd/system/${VSVC}.service.d"
       mkdir -p "$d" 2>/dev/null || return 0
-      cat > "$d/cdt-probe-tz.conf" <<'EOF'
+      cat > "$d/cdt-probe-tz.conf" <<EOF
 # 由 CDT-Management 流量探针写入：让 vnstat 按北京时间翻月，
 # 与 CDT 免费额度（北京时间自然月）对齐。卸载探针时会删掉这个文件。
 [Service]
-Environment=TZ=Asia/Shanghai
+Environment=TZ=${tz}
 EOF
       systemctl daemon-reload >/dev/null 2>&1 || true
       restart_vnstat
@@ -408,17 +414,17 @@ EOF
       if [ -f "/etc/init.d/$VSVC" ] && grep -q 'conf\.d' "/etc/init.d/$VSVC" 2>/dev/null; then
         conf="/etc/conf.d/$VSVC"
         touch "$conf" 2>/dev/null || return 0
-        grep -q '^export TZ=Asia/Shanghai$' "$conf" 2>/dev/null \
-          || printf 'export TZ=Asia/Shanghai\n' >> "$conf"
+        grep -q '^export TZ=' "$conf" 2>/dev/null \
+          || printf 'export TZ=%s\n' "$tz" >> "$conf"
         restart_vnstat
       else
-        log "OpenRC 的 vnstat 不读 /etc/conf.d，翻月跟随系统时区（要严格 0 点对齐请把系统时区设为 Asia/Shanghai）"
+        log "OpenRC 的 vnstat 不读 /etc/conf.d，翻月跟随系统时区（要 0 点对齐请把系统时区设为 Asia/Shanghai）"
         return 0
       fi
       ;;
     *) return 0 ;;
   esac
-  ok "vnstat 翻月已对齐北京时间（TZ=Asia/Shanghai），与面板口径一致"
+  ok "vnstat 翻月已对齐北京时间（TZ=${tz}），与面板口径一致"
 }
 
 apply_save_interval() {
@@ -550,20 +556,32 @@ api_age() {
 # 存总量会把这部分算两遍：2026-12-09 实测填 1.52、vnstat 已记 0.22，面板显示 1.74。
 # 折算逻辑与下面 report.sh 里那段逐行对应（含 jsonversion 1/2 的单位差异、
 # 多网卡求和），改一处必须同步另一处。
+# 北京时间当月的年月，jq 里挑「当月那一条」用（%m 带前导零，去掉再比）
+BJ_YM="$(month_bj)"
+BJ_YEAR="${BJ_YM%%-*}"
+BJ_MNUM="${BJ_YM#*-}"
+BJ_MNUM="${BJ_MNUM#0}"
+
 vnstat_month_bytes() {
   _rx=0; _tx=0; _seen=0
   for _if in $IFACES; do
     _raw="$(vnstat --json -i "$_if" 2>/dev/null || true)"
     [ -n "$_raw" ] || continue
-    _pair="$(printf '%s' "$_raw" | jq -r '
+    # 只取「日期等于北京时间当月」那一条：vnstat 只有产生流量才建当月行，
+    # 月初还没跑流量时数组末尾还是上个月，直接取 last 会把上个月的量当成这个月。
+    _pair="$(printf '%s' "$_raw" | jq -r --arg y "$BJ_YEAR" --arg mo "$BJ_MNUM" '
       (if ((.jsonversion // "2") | tostring) == "1" then 1024 else 1 end) as $mul
       | (.interfaces // .interface // []) as $ifs
       | (if ($ifs | length) > 0
-         then [ $ifs[] | (.traffic.month // [])[] ]
+         then [ $ifs[] | ((.traffic.month // .traffic.months) // [])[] ]
          else ((.traffic.month // .traffic.months) // [])
          end) as $m
-      | if ($m | length) == 0 then empty
-        else ($m | last | "\(((.rx // 0) * $mul) | floor) \(((.tx // 0) * $mul) | floor)") end
+      | ($m | map(select(
+            ((.date.year // 0) | tostring) == $y
+            and ((.date.month // 0) | tostring) == $mo
+          )) | last) as $cur
+      | if $cur == null then empty
+        else "\(((($cur.rx // 0) * $mul) | floor)) \(((($cur.tx // 0) * $mul) | floor))" end
     ' 2>/dev/null || true)"
     [ -n "$_pair" ] || continue
     _rx=$((_rx + $(printf '%s' "$_pair" | awk '{print $1}')))
@@ -891,6 +909,10 @@ MONTH="$(
     TZ=UTC-8 date +%Y-%m
   fi
 )"
+# 拆成年月给 jq 用：只认「日期等于北京时间当月」那条，月初才不会拿上个月的数
+YEAR="${MONTH%%-*}"
+MNUM="${MONTH#*-}"
+MNUM="${MNUM#0}"
 RX=0
 TX=0
 SEEN=0
@@ -898,15 +920,19 @@ SEEN=0
 for iface in $IFACES; do
   raw="$(vnstat --json -i "$iface" 2>/dev/null || true)"
   [ -n "$raw" ] || continue
-  pair="$(printf '%s' "$raw" | jq -r '
+  pair="$(printf '%s' "$raw" | jq -r --arg y "$YEAR" --arg mo "$MNUM" '
     (if ((.jsonversion // "2") | tostring) == "1" then 1024 else 1 end) as $mul
     | (.interfaces // .interface // []) as $ifs
     | (if ($ifs | length) > 0
-       then [ $ifs[] | (.traffic.month // [])[] ]
+       then [ $ifs[] | ((.traffic.month // .traffic.months) // [])[] ]
        else ((.traffic.month // .traffic.months) // [])
        end) as $m
-    | if ($m | length) == 0 then empty
-      else ($m | last | "\(((.rx // 0) * $mul) | floor) \(((.tx // 0) * $mul) | floor)") end
+    | ($m | map(select(
+          ((.date.year // 0) | tostring) == $y
+          and ((.date.month // 0) | tostring) == $mo
+        )) | last) as $cur
+    | if $cur == null then empty
+      else "\(((($cur.rx // 0) * $mul) | floor)) \(((($cur.tx // 0) * $mul) | floor))" end
   ' 2>/dev/null || true)"
   [ -n "$pair" ] || continue
   r="$(echo "$pair" | awk '{print $1}')"
