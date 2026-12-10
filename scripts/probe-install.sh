@@ -214,7 +214,8 @@ if [ "$DO_UNINSTALL" -eq 1 ]; then
   ok "本地账本与令牌已清除"
 
   # 安装时给 vnstatd 加的 TZ 环境变量也要撤掉 —— 保留 vnstat 的情况下更不能留，
-  # 那会让别人的 vnstat 也按北京时间翻月。
+  # 那会让别人的 vnstat 也按北京时间翻月。撤完必须重启，否则跑着的 vnstatd
+  # 还带着旧环境变量，直到下次重启才恢复系统时区。
   VSVC_U="$(vnstat_service 2>/dev/null || true)"
   if [ -n "$VSVC_U" ]; then
     rm -f "/etc/systemd/system/${VSVC_U}.service.d/cdt-probe-tz.conf" 2>/dev/null || true
@@ -225,6 +226,12 @@ if [ "$DO_UNINSTALL" -eq 1 ]; then
       grep -v '^export TZ=Asia/Shanghai$' "/etc/conf.d/$VSVC_U" > "$tmp_tz" 2>/dev/null || true
       cat "$tmp_tz" > "/etc/conf.d/$VSVC_U" && rm -f "$tmp_tz"
     fi
+    # 下面要删包的话这次重启是白费，但只多几毫秒；保留 vnstat 时它是必要的
+    case "$INIT" in
+      systemd) systemctl restart "$VSVC_U" >/dev/null 2>&1 || true ;;
+      openrc)  rc-service "$VSVC_U" restart >/dev/null 2>&1 || true ;;
+      *)       service "$VSVC_U" restart >/dev/null 2>&1 || true ;;
+    esac
   fi
 
   # vnstat 是探针装进来的，卸载就一并带走；本机别处也在用就加 --keep-vnstat。
@@ -259,14 +266,16 @@ if [ "$DO_UNINSTALL" -eq 1 ]; then
     esac
     if [ -n "$PKG" ] && pkg_remove vnstat; then
       ok "vnstat 已卸载"
+      # 数据目录先停服务再删，否则 vnstatd 可能把文件又写回来
+      rm -rf /var/lib/vnstat /var/lib/vnstat5 /var/lib/vnstat6
+      # apk 删包时会保留被改过的 conffile（我们改过 SaveInterval），
+      # /etc/vnstat.conf 和备份得自己删，否则下次重装带着旧配置跑
+      rm -f "$VNCONF" "$VNCONF_BAK"
     else
+      # 包没删掉就别动库和配置：vnstat 还在，删了等于把历史记录抹掉，
+      # 而且它下次启动会拿默认配置从头记，比不卸载还糟。
       warn "vnstat 卸载失败，请手动执行：apt purge vnstat（或 apk del / dnf remove）"
     fi
-    # 数据目录先停服务再删，否则 vnstatd 可能把文件又写回来
-    rm -rf /var/lib/vnstat /var/lib/vnstat5 /var/lib/vnstat6
-    # apk 删包时会保留被改过的 conffile（我们改过 SaveInterval），
-    # /etc/vnstat.conf 和备份得自己删，否则下次重装带着旧配置跑
-    rm -f "$VNCONF" "$VNCONF_BAK"
   fi
   ok "探针已卸载"
   exit 0
