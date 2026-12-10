@@ -1050,6 +1050,13 @@ def register(app: FastAPI) -> None:
         """
         server = _probe_auth(request)
         region = str(server.get("region_id") or "")
+        # 官方接口最近一次读到的值，给安装脚本的「流量修正」交互当参考。
+        # 原样给出、不四舍五入：接口给几位小数就显示几位。同时给一份字符串
+        # （repr 是最短可回读表示），脚本直接打印它，免得 jq 重新格式化数字
+        # 冒出 8.1553981230000001 这种尾巴。注意这是**本池合计**（同池各地域
+        # 相加），单机单地域时才等于本机用量，脚本里要写清楚口径。
+        api_gb = server.get("traffic_api_gb")
+        api_gb = None if api_gb is None else float(api_gb)
         return {
             "ok": True,
             "server_id": int(server["id"]),
@@ -1064,6 +1071,9 @@ def register(app: FastAPI) -> None:
             ],
             "month": probe.cdt_month(),
             "interval": PROBE_REPORT_INTERVAL,
+            "api_gb": api_gb,
+            "api_gb_text": "" if api_gb is None else repr(api_gb),
+            "api_at": int(server.get("traffic_checked_at") or 0),
         }
 
     @app.post("/api/v1/probe/report")

@@ -514,6 +514,25 @@ if [ "$POOL" = "china" ]; then POOL_CN="国内池"; else POOL_CN="海外池"; fi
 log "实例：${LABEL:-未知}（$(cfg_get region_id)，${POOL_CN} ${QUOTA} GB/月）"
 log "口径：${MODE_LABEL}"
 
+# 官方接口最近一次读数，修正交互里给人做参考。优先用面板给的文本（接口几位
+# 小数就几位，不经 jq 重新格式化），拿不到才退回数值字段。
+# 口径是**本池合计**：同池多地域时它大于本机用量，提示语里要写明。
+API_GB="$(cfg_get api_gb_text)"
+[ -n "$API_GB" ] || API_GB="$(cfg_get api_gb)"
+API_AT="$(cfg_get api_at)"
+case "$API_AT" in ''|*[!0-9]*) API_AT=0 ;; esac
+
+# 读数有多旧：接口是慢数据，几小时前的值拿来当参考要让人知道
+api_age() {
+  [ "${1:-0}" -gt 0 ] || { printf '查询时间未知'; return 0; }
+  _age=$(( $(date +%s) - $1 ))
+  [ "$_age" -ge 0 ] || _age=0
+  if [ "$_age" -lt 60 ]; then printf '刚刚'
+  elif [ "$_age" -lt 3600 ]; then printf '%d 分钟前' $((_age / 60))
+  else printf '%d 小时前' $((_age / 3600))
+  fi
+}
+
 # --------------------------------------------------------------------------
 # 读一次 vnstat 本月读数：修正值要按它折算
 # --------------------------------------------------------------------------
@@ -612,12 +631,18 @@ ask_offset() {
   fi
 
   say ""
+  if [ -n "$API_GB" ]; then
+    say "  官方接口读数：${API_GB} GB（本池合计，$(api_age "$API_AT")）"
+  else
+    say "  官方接口读数：暂无（面板还没查过或查询失败）"
+  fi
+  say "  vnstat 已记 ${BASE_GB} GB，这里填总量就行，脚本会自动扣掉它、只补差额。"
+  say "  想更准：把实例静置几个小时再重跑本脚本，或参考其他探针面板上的本机流量。"
   if [ -n "$cur" ] && [ "$cur" != "0" ]; then
     say "  本机本月已用总量（GB，按面板显示填；直接回车 = 保留当前值 ${cur_total:-$cur}，填 0 = 取消修正值）"
   else
     say "  本机本月已用总量（GB，按面板显示填；直接回车 = 不填）"
   fi
-  say "  vnstat 已记 ${BASE_GB} GB，这里填总量就行，脚本会自动扣掉它、只补差额。"
   tries=0
   while [ "$tries" -lt 3 ]; do
     ask || break
