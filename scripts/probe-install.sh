@@ -849,8 +849,46 @@ pick_tty() {
   fi
 }
 
+# use_pty 下把输入通道换回用户真正的终端。
+# sudo 虽然把命令塞进了新 pty，但它自己的 stdout/stderr 仍然接在原终端上（输出
+# 得让用户看见），所以从 /proc/<sudo>/fd 能反查出那块 pts，直接拿来读写就能收到
+# 键位 —— 用户什么都不用改，照常回车。反查不到（输出被重定向、fd 已关）才退回
+# 「用接口读数」，不至于卡在这儿。
+# 排除自己那块 slave：$$ 的 fd/0 指向的就是 sudo 新造的 pty，读它永远是空的。
+sudo_tty() {
+  _own="$(readlink "/proc/$$/fd/0" 2>/dev/null || true)"
+  for _fd in 1 2 0; do
+    _cand="$(readlink "/proc/$PPID/fd/$_fd" 2>/dev/null || true)"
+    case "$_cand" in
+      /dev/pts/*|/dev/tty[0-9]*|/dev/console) ;;
+      *) continue ;;
+    esac
+    [ -c "$_cand" ] || continue
+    if [ "$_cand" = "$_own" ]; then continue; fi
+    printf '%s\n' "$_cand"
+    return 0
+  done
+  return 1
+}
+
+# 返回 0 = TTY 已经能用；1 = 修不了，交给调用方走兜底
+fix_tty() {
+  if [ -n "${TTY_FIXED:-}" ]; then TTY="$TTY_FIXED"; return 0; fi
+  if sudo_pty_split; then
+    _fixed="$(sudo_tty)" || return 1
+    TTY_FIXED="$_fixed"; TTY="$_fixed"
+    warn "sudo 换了输入通道（use_pty），已改从 ${_fixed} 读取"
+    return 0
+  fi
+  pick_tty
+}
+
 say() {
-  if [ "$TTY" = stdin ]; then printf '%s\n' "$*"; else printf '%s\n' "$*" >"$TTY"; fi
+  if [ "$TTY" = stdin ]; then
+    printf '%s\n' "$*" 2>/dev/null || true
+  else
+    printf '%s\n' "$*" >"$TTY" 2>/dev/null || true
+  fi
 }
 
 # 读一行到全局 ans。带 ASK_TIMEOUT 超时：终端还在、但输入进不来时
@@ -860,10 +898,10 @@ say() {
 ask() {
   ans=""; ASK_TO=0
   if [ "$TTY" = stdin ]; then
-    printf '  > '
+    printf '  > ' 2>/dev/null || true
     IFS= read -r $READ_T ans || { ans=""; ASK_TO=1; }
   else
-    printf '  > ' >"$TTY"
+    printf '  > ' >"$TTY" 2>/dev/null || true
     IFS= read -r $READ_T ans <"$TTY" || { ans=""; ASK_TO=1; }
   fi
   return 0
@@ -874,26 +912,27 @@ ask_offset() {
   # $2：展示用的「本月已用量」= 差额 + vnstat 已记，只用于提示语
   cur="${1:-}"
   cur_total="${2:-}"
-  if ! pick_tty; then
-    warn "没有可用的交互终端，跳过修正值（要填就重跑并加 --offset 12.5）"
+  if ! fix_tty; then
+    # sudo 换了输入通道、又反查不到原终端：键位到不了这里，摆提示符只是让人
+    # 白等，直接按「回车」处理，并把取值说清楚。
+    if sudo_pty_split; then
+      if [ -n "$API_GB" ] && ! awk -v o="$API_GB" -v q="$QUOTA" 'BEGIN{exit !(q>0 && o>q)}'; then
+        OFFSET="$API_GB"; OFFSET_IS_TOTAL=1
+        warn "sudo 隔开了输入通道（use_pty），直接用接口读数：本月计费 ${API_GB} GB"
+      elif [ -n "$cur" ]; then
+        OFFSET="$cur"
+        warn "sudo 隔开了输入通道（use_pty），沿用当前：本月计费 ${cur_total:-$cur} GB"
+      else
+        warn "sudo 隔开了输入通道（use_pty），本月计费不填"
+      fi
+      say "  要手填本机用量：重跑并加 --offset 12.5"
+    else
+      warn "没有可用的交互终端，跳过修正值（要填就重跑并加 --offset 12.5）"
+    fi
     return 0
   fi
 
   say ""
-  if sudo_pty_split; then
-    # 键位到不了这里，摆提示符只是让人白等：直接按「回车」处理，并把取值说清楚
-    if [ -n "$API_GB" ] && ! awk -v o="$API_GB" -v q="$QUOTA" 'BEGIN{exit !(q>0 && o>q)}'; then
-      OFFSET="$API_GB"; OFFSET_IS_TOTAL=1
-      warn "sudo 隔开了输入通道（use_pty），直接用接口读数：本月计费 ${API_GB} GB"
-    elif [ -n "$cur" ]; then
-      OFFSET="$cur"
-      warn "sudo 隔开了输入通道（use_pty），沿用当前：本月计费 ${cur_total:-$cur} GB"
-    else
-      warn "sudo 隔开了输入通道（use_pty），本月计费不填"
-    fi
-    say "  要手填本机用量：重跑并加 --offset 12.5"
-    return 0
-  fi
   step "校准本月用量（${ASK_TIMEOUT} 秒无输入自动继续）"
   if [ -n "$API_GB" ]; then
     say "  接口读数 ${API_GB} GB（本池合计 · ${USE_NOTE} · $(api_age "$API_AT")）"
@@ -948,8 +987,7 @@ ask_offset() {
 
 # 是否询问：回车/直接跳过一律按「不改」处理，避免重跑安装的人被一串问题拦住
 ask_yes() {
-  if ! pick_tty; then return 1; fi
-  if sudo_pty_split; then return 1; fi
+  if ! fix_tty; then return 1; fi
   say ""
   say "  $*"
   ask
