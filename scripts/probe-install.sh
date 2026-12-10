@@ -634,6 +634,38 @@ restart_vnstat() {
 # 探针报的还是上个月的量，一台好机器可能刚装上就被判成超限。
 # vnstat 没有时区配置项，只能给守护进程加环境变量 TZ（vnstat 2.x 的 --utc 是反方向，
 # 帮不上忙）。改了之后历史桶不会重算，从下一个整点起按新时区归类。
+#
+# 但 TZ 有个能让它整个失效的开关：UseUTC=1。手册写明这时 vnstat 按 UTC 分桶，
+# 「regardless of the configured system timezone」—— 环境变量管不到它。发行版
+# 默认是 0，一旦被谁打开过（换配置模板、抄别人的 vnstat.conf），翻月又回到 UTC，
+# 也就是北京时间 8 点清零，正是要避免的月初 8 小时。所以设 TZ 之前先把它关掉。
+USEUTC_NOTE=""
+apply_use_utc() {
+  [ -f "$VNCONF" ] || return 0
+  u="$(sed -n 's/^[[:space:]]*UseUTC[[:space:]][[:space:]]*\([0-9][0-9]*\).*/\1/p' "$VNCONF" 2>/dev/null | tail -1 || true)"
+  [ "$u" = "1" ] || return 0
+  [ -f "$VNCONF_BAK" ] || cp -a "$VNCONF" "$VNCONF_BAK" 2>/dev/null || true
+  # 有注释掉的旧行也一起收成唯一一行有效配置：两份同名键时 vnstat 取哪个
+  # 全看解析顺序，等于把翻月边界交给了运气。
+  # 写回也放进 if 里判断：配置文件只读时 cat 会失败，而 set -e 在 then 分支
+  # 同样生效 —— 不接住的话整个安装会在这里无声退出。
+  if awk '
+    /^[[:space:]]*[;#]?[[:space:]]*UseUTC[[:space:]]/ {
+      if (!done) { print "UseUTC 0"; done = 1 }
+      next
+    }
+    { print }
+    END { if (!done) print "UseUTC 0" }
+  ' "$VNCONF" > "$VNCONF.cdt-tmp" 2>/dev/null && ( cat "$VNCONF.cdt-tmp" > "$VNCONF" ) 2>/dev/null; then
+    rm -f "$VNCONF.cdt-tmp"   # 覆盖写回，保留原 inode 与权限
+    USEUTC_NOTE=" · 已关闭 UseUTC"
+  else
+    rm -f "$VNCONF.cdt-tmp"
+    USEUTC_NOTE=" · UseUTC=1 没改掉，翻月仍按 UTC"
+    warn "UseUTC 改写失败：vnstat 会按 UTC 翻月（北京时间 8 点才清零）"
+  fi
+}
+
 apply_vnstat_tz() {
   # 有 tzdata 就用 Asia/Shanghai；没有（Alpine 常见）就用 POSIX 时区串 UTC-8 ——
   # POSIX 里符号是反的，UTC-8 表示 UTC+8，不依赖 zoneinfo 文件。
@@ -644,6 +676,9 @@ apply_vnstat_tz() {
   else
     tz="UTC-8"
   fi
+  # 先关 UseUTC，再设 TZ：两个都改完只重启一次，中间不留「TZ 已设、UseUTC 还开着」
+  # 的状态 —— 那状态下手册说的就是「TZ 被忽略」。
+  apply_use_utc
   [ -n "$VSVC" ] || return 0
   case "$INIT" in
     systemd)
@@ -715,7 +750,12 @@ apply_save_interval() {
 
 step "对准北京时间翻月"
 TZ_STATE="翻月随系统时区"
+USEUTC_NOTE=""
 apply_vnstat_tz
+# 摘要按**实际结果**写：TZ 没设上就写「随系统时区」，UseUTC 没关掉就把这件事
+# 直接印在 vnstat 那一行。以前这里只要写配置的动作没报错就标「北京时间翻月」，
+# UseUTC=1 的机器屏幕上写着已对齐、实际按 UTC 翻月，排查时最误导人。
+TZ_STATE="${TZ_STATE}${USEUTC_NOTE}"
 
 if [ "$SAVE_INTERVAL" -gt 0 ]; then
   step "调整落库间隔"
@@ -1298,13 +1338,87 @@ MONTH="$(
 YEAR="${MONTH%%-*}"
 MNUM="${MONTH#*-}"
 MNUM="${MNUM#0}"
+# ---------------------------------------------------------------------------
+# vnstat 到底活着没有
+# ---------------------------------------------------------------------------
+# 以前这里写死 vnstat_ok:true。vnstatd 停掉、库冻在最后一刻之后，CLI 读出来的
+# 还是那份旧数字，脚本照常上报，probe_last_at 一直新鲜 —— 面板显示探针正常，
+# 实际早就不涨了。判定取大，它只会低估、不会误停，但「坏了」这件事必须能被看见：
+# 服务端拿到 vnstat_ok=false 就不落库、不刷新时间戳，5 分钟后自动回退纯 API。
+#
+# 三道证据，任一不成立就算不健康：
+#   1. vnstatd 进程在（库在内存里累加，进程没了就不再有新数）
+#   2. 库文件的 mtime 在动（进程卡住 / 磁盘满 / 时钟跳时这一层能抓到）
+#   3. vnstat --json 能读出来（库损坏、权限错时 CLI 会非零退出）
+VNCONF=/etc/vnstat.conf
+V_OK=1
+V_WHY=""
+
+proc_alive() {   # $1 = 进程名。只看 /proc/*/comm，不赌 pgrep/ps 装没装全
+  _seen=0
+  for _f in /proc/[0-9]*/comm; do
+    [ -r "$_f" ] || continue
+    if read -r _c < "$_f" 2>/dev/null; then
+      _seen=$((_seen + 1))
+      [ "$_c" = "$1" ] && return 0
+    fi
+  done
+  # 一个进程名都读不到 = 这个环境不让看 /proc，判不了就别误报成故障
+  [ "$_seen" -eq 0 ] && return 0
+  return 1
+}
+
+vconf_get() {   # $1 = 纯数字键，取最后一行的值（vnstat 以最后出现的为准）
+  [ -f "$VNCONF" ] || return 0
+  sed -n "s/^[[:space:]]*$1[[:space:]][[:space:]]*\([0-9][0-9]*\).*/\1/p" "$VNCONF" 2>/dev/null | tail -1 || true
+}
+
+vconf_str() {
+  [ -f "$VNCONF" ] || return 0
+  sed -n "s/^[[:space:]]*$1[[:space:]][[:space:]]*\([^[:space:];#]*\).*/\1/p" "$VNCONF" 2>/dev/null | tail -1 || true
+}
+
+if ! proc_alive vnstatd; then
+  V_OK=0; V_WHY="vnstatd 没有运行"
+fi
+
+# 新鲜度：SaveInterval 被压到 1 分钟后，5 分钟不落盘就算冻结（阈值取 3 倍间隔
+# 与 5 分钟里的大者，容忍几轮抖动）。读不到库文件就不判 —— 路径猜错误报比漏报更糟。
+if [ "$V_OK" -eq 1 ]; then
+  DB_DIR="$(vconf_str DatabaseDir)"
+  [ -n "$DB_DIR" ] || DB_DIR=/var/lib/vnstat
+  NEWEST=0
+  for _f in "$DB_DIR/vnstat.db" "$DB_DIR/vnstat.db-wal" "$DB_DIR/vnstat.db-shm" "$DB_DIR/vnstat.db-journal"; do
+    [ -f "$_f" ] || continue
+    _t="$(stat -c %Y "$_f" 2>/dev/null || echo 0)"
+    case "$_t" in ''|*[!0-9]*) _t=0 ;; esac
+    if [ "$_t" -gt "$NEWEST" ] 2>/dev/null; then NEWEST="$_t"; fi
+  done
+  if [ "$NEWEST" -gt 0 ]; then
+    _save="$(vconf_get SaveInterval)"
+    [ -n "$_save" ] || _save=5
+    THR=$((_save * 60 * 3))
+    [ "$THR" -lt 300 ] && THR=300
+    AGE=$(( $(date +%s) - NEWEST ))
+    if [ "$AGE" -gt "$THR" ]; then
+      V_OK=0; V_WHY="数据库已经 ${AGE} 秒没有落盘（vnstatd 可能卡住）"
+    fi
+  fi
+fi
+
 RX=0
 TX=0
 SEEN=0
 
 for iface in $IFACES; do
-  raw="$(vnstat --json -i "$iface" 2>/dev/null || true)"
-  [ -n "$raw" ] || continue
+  if ! raw="$(vnstat --json -i "$iface" 2>/dev/null)"; then
+    V_OK=0; V_WHY="vnstat --json -i $iface 读不出来"
+    continue
+  fi
+  if [ -z "$raw" ]; then
+    V_OK=0; V_WHY="vnstat --json -i $iface 输出为空"
+    continue
+  fi
   pair="$(printf '%s' "$raw" | jq -r --arg y "$YEAR" --arg mo "$MNUM" '
     (if ((.jsonversion // "2") | tostring) == "1" then 1024 else 1 end) as $mul
     | (.interfaces // .interface // []) as $ifs
@@ -1339,19 +1453,13 @@ fi
 [ -n "$PEAK" ] || PEAK=0
 [ -n "$OFFSET" ] || OFFSET=0
 
-if [ "$SEEN" -eq 0 ]; then
-  # vnstat 还没攒够第一个统计周期（刚装好最多等一个 5 分钟周期）。分两种情况：
-  # 1. 本月还没成功上报过、且有修正值 —— 修正值本身就是一份有效读数
-  #    （vnstat 累计 0，本月已用 = 修正值），先报上去，面板立刻能看到探针活着，
-  #    不用干等 5 分钟；
-  # 2. 之前已经报过 —— 没数据只能是 vnstat 挂了或库被清，这时候报修正值等于
-  #    谎报「用量没涨」，直接跳过，5 分钟后面板自动回退纯 API。
-  if awk -v p="$PEAK" 'BEGIN{exit !(p==0)}' && awk -v o="$OFFSET" 'BEGIN{exit !(o>0)}'; then
-    echo "vnstat 还没攒到本月数据，先按账本补差 ${OFFSET} GB 上报（累计从 0 起算）" >&2
-  else
-    echo "vnstat 暂时没有本月数据，跳过本次上报" >&2
-    exit 2
-  fi
+# 本月的条目不存在时不再跳过上报。以前是 `exit 2`：月初北京时间 0 点 vnstat
+# 归零，到第一笔流量出现之前面板一条上报都收不到，5 分钟就把健康机器标成过期。
+# 现在照常报（rx/tx 就是 0，连着账本里的补差）—— 服务端 merge 取大，报 0 不会
+# 把判定拉低；账本 peak 一起带上，库被删或重装时读数也不会掉回 0。
+# 唯一要单独喊出来的是「探针坏了」：这时 vnstat_ok=false，服务端丢弃本次并标过期。
+if [ "$V_OK" -eq 0 ]; then
+  echo "vnstat 不健康：${V_WHY}；本次带 vnstat_ok=false 上报" >&2
 fi
 
 BODY="$(jq -n \
@@ -1359,7 +1467,8 @@ BODY="$(jq -n \
   --argjson rx "$RX" --argjson tx "$TX" \
   --argjson offset "$OFFSET" --argjson peak "$PEAK" \
   --arg month "$MONTH" \
-  '{iface:$iface, rx:$rx, tx:$tx, offset_gb:$offset, peak_gb:$peak, month:$month, vnstat_ok:true}')"
+  --argjson vok "$(if [ "$V_OK" -eq 1 ]; then echo true; else echo false; fi)" \
+  '{iface:$iface, rx:$rx, tx:$tx, offset_gb:$offset, peak_gb:$peak, month:$month, vnstat_ok:$vok}')"
 
 # 不用 -f：4xx/5xx 也要把响应体读回来，否则「令牌失效」和「网络不通」
 # 在日志里长得一模一样，排查时只能靠猜。
@@ -1488,12 +1597,19 @@ esac
 step "首次上报"
 RC=0
 REPORT_OUT="$(/bin/sh "$LIB_DIR/report.sh" 2>&1)" || RC=$?
-# 三种「没报成」要分开说：攒数据中、被面板限速、真失败。
+# 三种「没报成」要分开说：被面板限速、vnstat 没就绪、真失败。
+# 以前还有个 exit 2「攒数据中」，现在月初归零也老实报 0，这条路径没有了。
 case "$RC" in
   0) REPORT_TXT="首次成功" ;;
-  2) REPORT_TXT="首次未上报（vnstat 还没数据，稍后自动补）" ;;
   3) REPORT_TXT="首次跳过（面板刚收过同样读数）" ;;
-  *) REPORT_TXT="首次失败：$(printf '%s' "$REPORT_OUT" | tail -1)" ;;
+  *)
+    REPORT_LAST="$(printf '%s' "$REPORT_OUT" | tail -1)"
+    case "$REPORT_LAST" in
+      *"vnstat 未就绪"*)
+        REPORT_TXT="首次未接受（vnstat 未就绪，面板先按接口读数走，恢复后自动补）" ;;
+      *) REPORT_TXT="首次失败：$REPORT_LAST" ;;
+    esac
+    ;;
 esac
 
 # 本月读数
