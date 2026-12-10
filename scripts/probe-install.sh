@@ -62,7 +62,23 @@ SAVE_INTERVAL=1
 # 塞进另一个 pty，键位还挂在原终端上 —— 回显看得见，脚本这边永远收不到，
 # 等 120 秒只是让人对着屏幕干熬。
 if [ -t 0 ]; then ASK_TIMEOUT=120; else ASK_TIMEOUT=30; fi
-READ_T="-t $ASK_TIMEOUT"
+# `read -t` 不是 POSIX。dash（Debian / Ubuntu 的 /bin/sh）会直接报
+# `sh: 927: read: Illegal option -t` 并立刻返回，等于把交互整段跳过 ——
+# 2026-12-10 真机就是这么跳过「校准本月用量」的。所以先探一次能力：
+# 能用才带 -t，不能用退到 timeout 命令，两者都没有才阻塞读。
+READ_T=""
+# set -e 下探针失败会直接把脚本带走，必须 `|| true`
+_rt_err="$( (IFS= read -r -t 0 _rt </dev/null) 2>&1 )" || true
+case "$_rt_err" in
+  *[Ii]llegal*|*[Uu]nsupported*|*[Ii]nvalid*|*not\ supported*) : ;;
+  *) READ_T="-t $ASK_TIMEOUT" ;;
+esac
+unset _rt_err _rt
+if [ -n "$READ_T" ] || command -v timeout >/dev/null 2>&1; then
+  ASK_HINT="（${ASK_TIMEOUT} 秒无输入自动继续）"
+else
+  ASK_HINT=""
+fi
 
 log()  { printf '  %s\n' "$*"; }
 # 阶段行：进入每个会卡住的环节先打一行。卡住时最后一行就是卡点，
@@ -749,6 +765,9 @@ if [ "$POOL" = "china" ]; then POOL_CN="国内池"; else POOL_CN="海外池"; fi
 # 口径是**本池合计**：同池多地域时它大于本机用量，提示语里要写明。
 API_GB="$(cfg_get api_gb_text)"
 [ -n "$API_GB" ] || API_GB="$(cfg_get api_gb)"
+# 去掉可能带上的回车/空白：接口值后来会当数字校验，一个看不见的 \r 会让
+# 安装直接 die 在「修正值必须是数字」上，报错还看不出问题在哪。
+API_GB="$(printf '%s' "$API_GB" | tr -d ' \t\r\n')"
 API_AT="$(cfg_get api_at)"
 case "$API_AT" in ''|*[!0-9]*) API_AT=0 ;; esac
 
@@ -917,15 +936,47 @@ say() {
 # （进程被挂起、读写落到了别的 pts），不能无限等 —— 超时按「回车」处理，
 # 用接口读数把安装走完，绝不把后半段（落盘、装定时）扔在这儿。
 # ASK_TO=1 表示这次是超时/EOF，不是真按了回车，提示语要分开说。
+# 读一行到 $ans，返回 0 = 读到，非 0 = 超时 / EOF / 读不了。
+# 三种实现按可用性降级；只在 fix_tty 确认有可用终端之后才调用。
+read_line() {
+  ans=""
+  if [ -n "$READ_T" ]; then
+    if [ "$TTY" = stdin ]; then
+      IFS= read -r $READ_T ans || return 2
+    else
+      IFS= read -r $READ_T ans <"$TTY" || return 2
+    fi
+    return 0
+  fi
+  if command -v timeout >/dev/null 2>&1; then
+    # dash 没有 read -t，但 coreutils 的 timeout 一定在：外面套一层，
+    # 时间到就掐掉，内层只负责读。`|| return 2` 既把超时当「没读到」，
+    # 也让赋值语句待在 and-or 列表里，不会被 set -e 当成致命错误退出。
+    if [ "$TTY" = stdin ]; then
+      ans="$(timeout "$ASK_TIMEOUT" sh -c 'IFS= read -r _l && printf "%s" "$_l"')" || return 2
+    else
+      ans="$(timeout "$ASK_TIMEOUT" sh -c 'IFS= read -r _l && printf "%s" "$_l"' <"$TTY")" || return 2
+    fi
+    return 0
+  fi
+  # 极精简环境（无 read -t、无 timeout）：阻塞读。前面已经确认提示符
+  # 打得到终端，正常敲字就能过；真没人敲就一直等，比静默跳过更符合预期。
+  if [ "$TTY" = stdin ]; then
+    IFS= read -r ans || return 2
+  else
+    IFS= read -r ans <"$TTY" || return 2
+  fi
+  return 0
+}
+
 ask() {
-  ans=""; ASK_TO=0
+  ASK_TO=0
   if [ "$TTY" = stdin ]; then
     printf '  > ' 2>/dev/null || true
-    IFS= read -r $READ_T ans || { ans=""; ASK_TO=1; }
   else
     printf '  > ' >"$TTY" 2>/dev/null || true
-    IFS= read -r $READ_T ans <"$TTY" || { ans=""; ASK_TO=1; }
   fi
+  if ! read_line; then ans=""; ASK_TO=1; fi
   return 0
 }
 
@@ -955,7 +1006,7 @@ ask_offset() {
   fi
 
   say ""
-  step "校准本月用量（${ASK_TIMEOUT} 秒无输入自动继续）"
+  step "校准本月用量${ASK_HINT}"
   if [ -n "$API_GB" ]; then
     say "  接口读数 ${API_GB} GB（本池合计 · ${USE_NOTE} · $(api_age "$API_AT")）"
     say "  本月计费流量（GB），回车 = ${API_GB}（实例静置几小时后更准）"
@@ -970,7 +1021,7 @@ ask_offset() {
     if [ "${ASK_TO:-0}" -eq 1 ]; then
       # `> ` 没带换行，超时得自己补一行，否则提示会跟提示符挤在一起
       say ""
-      say "  没收到回车，已按默认值继续（手填用 --offset）"
+      say "  没读到输入，已按默认值继续（要手填就重跑并加 --offset）"
     fi
     ans="$(printf '%s' "$ans" | tr -d ' \t\r')"
     if [ -z "$ans" ]; then
@@ -1015,7 +1066,7 @@ ask_yes() {
   ask
   if [ "${ASK_TO:-0}" -eq 1 ]; then
     say ""
-    say "  没收到回车，已按默认值继续（手填用 --offset）"
+    say "  没读到输入，按「不改」继续"
   fi
   case "$(printf '%s' "$ans" | tr -d ' \t\r')" in
     y|Y|yes|YES|Yes|是) return 0 ;;
