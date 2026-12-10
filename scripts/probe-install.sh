@@ -127,8 +127,10 @@ if command -v vnstat >/dev/null 2>&1; then VNSTAT_PREEXIST=1; fi
 
 pkg_install() {
   case "$PKG" in
-    apt) DEBIAN_FRONTEND=noninteractive apt-get install -y -q "$@" >/dev/null 2>&1 ;;
-    apk) apk add --no-cache "$@" >/dev/null 2>&1 ;;
+    apt) DEBIAN_FRONTEND=noninteractive apt-get install -y -q \
+           -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=1 \
+           "$@" >/dev/null 2>&1 ;;
+    apk) apk_run "$APK_LOCAL_WAIT" "$@" >/dev/null 2>&1 ;;
     dnf) dnf install -y -q "$@" >/dev/null 2>&1 ;;
     yum) yum install -y -q "$@" >/dev/null 2>&1 ;;
     *) return 1 ;;
@@ -152,7 +154,26 @@ pkg_remove() {
 # 常见三种：/etc/apk/repositories 是空的、只留了 main（vnstat 在 community）、
 # 或者指向的内网镜像里根本没有这个包。这时不去改用户那份 repositories，
 # 直接用命令行指定 Alpine 官方 CDN 的 main + community，apk 自己算依赖、验签。
+#
+# 另一半问题是「卡住」：apk 的网络请求没有上限，repositories 里挂着一个连不通
+# 的镜像时它会一直等，脚本这边全程静默，用户看到的就是停在「安装 vnstat…」。
+# 所以 apk 的每次调用都套一层 timeout，并给整个换源过程一个总预算。
+ALPINE_MIRRORS="https://mirrors.aliyun.com/alpine https://dl-cdn.alpinelinux.org/alpine"
 ALPINE_CDN="https://dl-cdn.alpinelinux.org/alpine"
+APK_LOCAL_WAIT=12    # 本机软件库：活的镜像一两秒就回，卡住就是不通
+APK_WAIT=20          # 官方源单次调用的上限（秒）
+APK_BUDGET=90        # 换源总预算（秒），超了就别再试，直接报错给手动命令
+APK_SRC=""           # 最终装上的源，用于结果提示
+
+# 带超时的 apk add（$1 = 秒数）。没有 timeout 命令（极精简的 busybox）时退回裸调用。
+apk_run() {
+  w="$1"; shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$w" apk add --no-cache "$@"
+  else
+    apk add --no-cache "$@"
+  fi
+}
 
 # /etc/alpine-release 里是 3.20.3 这种，仓库目录是 v3.20；解析不出来就用 latest-stable
 alpine_branch() {
@@ -184,43 +205,42 @@ alpine_arch() {
   esac
 }
 
-# 依次试：本机版本分支 → latest-stable；先绕开本机 repositories，再退回兼容老 apk，
-# 最后才允许无签名（机器上没有 alpine-keys 时验签必失败，而官方源本身走 TLS）。
+# 依次试：本机版本分支 → latest-stable，每个分支先试同厂镜像再试官方 CDN。
+# 先按正常验签，失败才放开验签（机器上没有 alpine-keys 时必失败，而源本身走 TLS）。
 apk_cdn_install() {
   [ -n "$(alpine_arch)" ] || return 1
+  # 老 apk 不认 --repositories-file；认就带上，本机那份 repositories 完全忽略
+  repo_iso=""
+  if apk add --help 2>&1 | grep -q -- '--repositories-file'; then
+    repo_iso="--repositories-file=/dev/null"
+  fi
+  deadline=$(( $(date +%s) + APK_BUDGET ))
   for b in "$(alpine_branch)" latest-stable; do
-    main="$ALPINE_CDN/$b/main"
-    comm="$ALPINE_CDN/$b/community"
-    # 1) 只认命令行这两个源，本机那份 repositories 完全忽略
-    if apk add --no-cache --repositories-file /dev/null \
-        --repository "$main" --repository "$comm" "$@" >/dev/null 2>&1; then
-      return 0
-    fi
-    # 2) 老 apk 不认 --repositories-file
-    if apk add --no-cache \
-        --repository "$main" --repository "$comm" "$@" >/dev/null 2>&1; then
-      return 0
-    fi
-    # 3) 机器上没有 alpine-keys（验签必失败）；官方源本身走 TLS
-    if apk add --no-cache --allow-untrusted --repositories-file /dev/null \
-        --repository "$main" --repository "$comm" "$@" >/dev/null 2>&1; then
-      return 0
-    fi
-    # 4) apk-tools 3 的选项名可能不同：不带 --repositories-file 再来一次
-    if apk add --no-cache --allow-untrusted \
-        --repository "$main" --repository "$comm" "$@" >/dev/null 2>&1; then
-      return 0
-    fi
+    for m in $ALPINE_MIRRORS; do
+      [ "$(date +%s)" -lt "$deadline" ] || return 1
+      main="$m/$b/main"
+      comm="$m/$b/community"
+      if apk_run "$APK_WAIT" $repo_iso --repository "$main" --repository "$comm" "$@" >/dev/null 2>&1 \
+      || apk_run "$APK_WAIT" --allow-untrusted $repo_iso --repository "$main" --repository "$comm" "$@" >/dev/null 2>&1; then
+        APK_SRC="$m/$b"
+        return 0
+      fi
+    done
   done
   return 1
 }
 
-# 装包：先按本机软件库装，失败再走 Alpine 官方 CDN
+# 装包：先按本机软件库装，失败再走 Alpine 官方源
 install_pkgs() {
   [ $# -gt 0 ] || return 0
-  if pkg_install "$@"; then return 0; fi
-  if [ "$PKG" = apk ] && apk_cdn_install "$@"; then
-    log "本机软件库不可用，已改用 Alpine 官方源（$(alpine_branch)/$(alpine_arch)）"
+  # 已经确认本机源不通（APK_SRC 有值），后面补装子包就别再让它耗一遍超时
+  if [ -z "$APK_SRC" ]; then
+    if pkg_install "$@"; then return 0; fi
+    [ "$PKG" = apk ] || return 1
+    log "本机软件库装不上，改用 Alpine 官方源…"
+  fi
+  if apk_cdn_install "$@"; then
+    log "已从 ${APK_SRC} 装上"
     return 0
   fi
   return 1
@@ -398,9 +418,10 @@ if [ -n "$need" ]; then
     die "缺少$need，且找不到包管理器，请手动安装"
   fi
   log "安装$need…"
+  # apk 不用单独 update：--no-cache 每次都会现取索引，多这一步只是多一个卡住的点。
   case "$PKG" in
-    apt) apt-get update -q >/dev/null 2>&1 || true ;;
-    apk) apk update >/dev/null 2>&1 || true ;;
+    apt) apt-get update -q -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 \
+           -o Acquire::Retries=1 >/dev/null 2>&1 || true ;;
   esac
   if ! install_pkgs $need; then
     case "$PKG" in
