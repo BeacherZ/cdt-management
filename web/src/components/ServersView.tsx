@@ -433,8 +433,9 @@ export default function ServersView({
                     <button
                       className={`btn sm ${running ? 'danger' : 'primary'}`}
                       title={lockHint}
-                      disabled={locked || busy || refreshing}
-                      onClick={() => onAction(server, running ? 'stop' : 'start')}
+                      disabled={locked || busy}
+                      aria-disabled={refreshing || undefined}
+                      onClick={() => { if (!refreshing) onAction(server, running ? 'stop' : 'start') }}
                     >
                       {busy ? (
                         <LoaderCircle size={12} className="spin" />
@@ -633,8 +634,9 @@ function ServerTable({
                     <button
                       className={`btn sm ${running ? 'danger' : 'primary'}`}
                       title={ownerActionHint(owner, running)}
-                      disabled={locked || busy || refreshing}
-                      onClick={() => onAction(server, running ? 'stop' : 'start')}
+                      disabled={locked || busy}
+                      aria-disabled={refreshing || undefined}
+                      onClick={() => { if (!refreshing) onAction(server, running ? 'stop' : 'start') }}
                     >
                       {busy ? (
                         <LoaderCircle size={12} className="spin" />
