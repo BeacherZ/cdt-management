@@ -29,6 +29,7 @@ type Props = {
   servers: Server[]
   groupedIds: Set<number>
   busyId: number | null
+  refreshingId: number | null
   togglingId: number | null
   onAdd: () => void
   onToggle: (item: Keepalive, enabled: boolean) => void
@@ -43,6 +44,7 @@ export default function KeepaliveView({
   servers,
   groupedIds,
   busyId,
+  refreshingId,
   togglingId,
   onAdd,
   onToggle,
@@ -106,10 +108,10 @@ export default function KeepaliveView({
                     <button
                       className="btn ghost icon sm"
                       title="刷新"
-                      disabled={busyId === item.server_id}
+                      disabled={busyId === item.server_id || refreshingId === item.server_id}
                       onClick={() => onRefresh(item.server_id)}
                     >
-                      {busyId === item.server_id ? (
+                      {refreshingId === item.server_id ? (
                         <LoaderCircle size={13} className="spin" />
                       ) : (
                         <RefreshCw size={13} />

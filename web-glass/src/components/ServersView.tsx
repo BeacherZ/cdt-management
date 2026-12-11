@@ -83,6 +83,8 @@ type Props = {
   /** 全量归属表（含已停用的组员 / 保活）：筛选与归属标签都以它为准 */
   owners: Map<number, Managed>
   busyId: number | null
+  /** 正在刷新状态的那台。与 busyId（开关机）分开，否则刷新时关机按钮也会转圈 */
+  refreshingId: number | null
   billingId: number | null
   onAdd: () => void
   onEdit: (server: Server) => void
@@ -132,6 +134,7 @@ export default function ServersView({
   servers,
   owners,
   busyId,
+  refreshingId,
   billingId,
   onAdd,
   onEdit,
@@ -280,6 +283,7 @@ export default function ServersView({
           servers={visible}
           owners={owners}
           busyId={busyId}
+          refreshingId={refreshingId}
           billingId={billingId}
           onEdit={onEdit}
           onDelete={onDelete}
@@ -294,6 +298,7 @@ export default function ServersView({
             const running = server.instance_status === 'Running'
             const owner = ownerOf(server)
             const busy = busyId === server.id
+            const refreshing = refreshingId === server.id
             const locked = !ownerManualFree(owner)
             const lockHint = ownerActionHint(owner, running)
 
@@ -337,10 +342,10 @@ export default function ServersView({
                     <button
                       className="btn ghost icon sm"
                       title="刷新状态"
-                      disabled={busy}
+                      disabled={busy || refreshing}
                       onClick={() => onRefresh(server)}
                     >
-                      {busy ? (
+                      {refreshing ? (
                         <LoaderCircle size={13} className="spin" />
                       ) : (
                         <RefreshCw size={13} />
@@ -431,7 +436,7 @@ export default function ServersView({
                     <button
                       className={`btn sm ${running ? 'danger' : 'primary'}`}
                       title={lockHint}
-                      disabled={locked || busy}
+                      disabled={locked || busy || refreshing}
                       onClick={() => onAction(server, running ? 'stop' : 'start')}
                     >
                       {busy ? (
@@ -460,6 +465,7 @@ function ServerTable({
   servers,
   owners,
   busyId,
+  refreshingId,
   billingId,
   onEdit,
   onDelete,
@@ -471,6 +477,7 @@ function ServerTable({
   servers: Server[]
   owners: Map<number, Managed>
   busyId: number | null
+  refreshingId: number | null
   billingId: number | null
   onEdit: (server: Server) => void
   onDelete: (server: Server) => void
@@ -504,6 +511,7 @@ function ServerTable({
             const running = server.instance_status === 'Running'
             const owner = owners.get(server.id) ?? server.managed ?? null
             const busy = busyId === server.id
+            const refreshing = refreshingId === server.id
             const locked = !ownerManualFree(owner)
             return (
               <tr key={server.id}>
@@ -602,10 +610,10 @@ function ServerTable({
                     <button
                       className="btn ghost icon sm"
                       title="刷新状态"
-                      disabled={busy}
+                      disabled={busy || refreshing}
                       onClick={() => onRefresh(server)}
                     >
-                      {busy ? <LoaderCircle size={13} className="spin" /> : <RefreshCw size={13} />}
+                      {refreshing ? <LoaderCircle size={13} className="spin" /> : <RefreshCw size={13} />}
                     </button>
                     <button className="btn ghost icon sm" title="编辑" onClick={() => onEdit(server)}>
                       <Pencil size={13} />
@@ -629,7 +637,7 @@ function ServerTable({
                     <button
                       className={`btn sm ${running ? 'danger' : 'primary'}`}
                       title={ownerActionHint(owner, running)}
-                      disabled={locked || busy}
+                      disabled={locked || busy || refreshing}
                       onClick={() => onAction(server, running ? 'stop' : 'start')}
                     >
                       {busy ? (

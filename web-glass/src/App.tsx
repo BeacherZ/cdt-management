@@ -169,6 +169,9 @@ export default function App() {
   const [fatal, setFatal] = useState('')
   const [toasts, setToasts] = useState<Toast[]>([])
   const [busyServer, setBusyServer] = useState<number | null>(null)
+  // 刷新只是重读一次云端状态，和开关机分开记：共用一个 busy 会让刷新时「关机」按钮
+  // 也转圈，看着像在关机。
+  const [refreshingServer, setRefreshingServer] = useState<number | null>(null)
   const [billingServer, setBillingServer] = useState<number | null>(null)
   const [busyGroup, setBusyGroup] = useState<number | null>(null)
   const [serverDialog, setServerDialog] = useState<{ open: boolean; server: Server | null }>({
@@ -391,7 +394,7 @@ export default function App() {
   }
 
   async function refreshServer(serverId: number) {
-    setBusyServer(serverId)
+    setRefreshingServer(serverId)
     try {
       await post(`/api/v1/servers/${serverId}/refresh`)
       await loadAll()
@@ -399,7 +402,7 @@ export default function App() {
     } catch (error) {
       toast(error instanceof Error ? error.message : '刷新失败', 'error')
     } finally {
-      setBusyServer(null)
+      setRefreshingServer(null)
     }
   }
 
@@ -855,6 +858,7 @@ export default function App() {
             servers={overview.servers}
             groupedIds={groupedIds}
             busyId={busyServer}
+            refreshingId={refreshingServer}
             togglingId={busyKeepalive}
             onAdd={() => setKeepalivePicker(true)}
             onToggle={toggleKeepalive}
@@ -895,6 +899,7 @@ export default function App() {
             servers={overview.servers}
             owners={owners}
             busyId={busyServer}
+            refreshingId={refreshingServer}
             billingId={billingServer}
             onAdd={() => setServerDialog({ open: true, server: null })}
             onEdit={(server) => setServerDialog({ open: true, server })}

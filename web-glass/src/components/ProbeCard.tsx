@@ -41,7 +41,9 @@ export default function ProbeCard({
   server: Server
   onChanged?: () => void
 }) {
-  const [open, setOpen] = useState(false)
+  // 默认展开跟随「是否已启用」：已启用（含待上报 / 上报超时）展开，未启用收起。
+  // 用户点过之后以点击为准，status 变化不再把它翻回去。
+  const [openPref, setOpenPref] = useState<boolean | null>(null)
   // 生成/停用之后列表还没重新拉回来，先用本地标记把状态翻过去，
   // 否则按钮点完界面毫无反应，用户会以为没生效。
   const [localEnabled, setLocalEnabled] = useState<boolean | null>(null)
@@ -61,9 +63,10 @@ export default function ProbeCard({
   const remoteState = probe?.state ?? 'disabled'
   const state = enabled && remoteState === 'disabled' ? 'pending' : remoteState
   const netMode: NetMode = localMode ?? probe?.net_mode ?? 'eip'
+  const expanded = openPref ?? enabled
 
   useEffect(() => {
-    if (!open || !enabled) return
+    if (!expanded || !enabled) return
     let alive = true
     void (async () => {
       try {
@@ -85,7 +88,7 @@ export default function ProbeCard({
     return () => {
       alive = false
     }
-  }, [open, enabled, server.id])
+  }, [expanded, enabled, server.id])
 
   async function run(fn: () => Promise<void>) {
     setBusy(true)
@@ -166,13 +169,13 @@ export default function ProbeCard({
   }
 
   return (
-    <div className={`probe-fold${open ? ' is-open' : ''}`}>
+    <div className={`probe-fold${expanded ? ' is-open' : ''}`}>
       <button
         type="button"
         className="probe-fold-head"
-        aria-expanded={open}
+        aria-expanded={expanded}
         aria-controls={bodyId}
-        onClick={() => setOpen((prev) => !prev)}
+        onClick={() => setOpenPref((prev) => !(prev ?? enabled))}
       >
         <Radar size={13} aria-hidden />
         {/* 「（可选）」单独一层：手机端藏起来，省略号才不至于卡在括号上 */}
@@ -184,7 +187,7 @@ export default function ProbeCard({
         <ChevronDown size={14} className="probe-caret" aria-hidden />
       </button>
 
-      {open && (
+      {expanded && (
         <div className="probe-body" id={bodyId}>
           <div className="hint">
             {/* 整段写成单个字符串：JSX 多行中文会被折成一个空格，读起来像多打了一个空格 */}
@@ -245,7 +248,7 @@ export default function ProbeCard({
 
           {commands.install && (
             <div className="hint">
-              {'命令含令牌，别贴到公开的地方。安装时会问一次本机本月已用量（回车跳过）。重装系统后复制同一条重跑即可。'}
+              {'安装时会交互修正一次本月已用量（回车填入面板接口值）。重装系统后复制同一条重跑即可。'}
             </div>
           )}
 
