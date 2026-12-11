@@ -2457,11 +2457,11 @@ input[type='number']::-webkit-inner-spin-button {
   color: var(--ink-soft);
   white-space: nowrap;
   /* 判定值改两位小数后行与行的位数会不一样（8.20 / 92.30 / 148.60）。
-     给数字一个等宽盒子并右对齐：小数点对齐、后面「/ 200 GB」也跟着对齐，
-     同时列宽按最长那个数（6 字符）定死，切换筛选条件时整列不会忽宽忽窄。 */
+     盒子按最长那个数（6 字符）定宽，后面的「/ 200 GB」就不会跟着忽左忽右；
+     数字本身左对齐，才与表头「流量 / 配额」同一起点（右对齐时短数字会被推走 2ch）。 */
   display: inline-block;
   min-width: 6ch;
-  text-align: right;
+  text-align: left;
 }
 
 .server-table-muted {
