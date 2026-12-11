@@ -29,6 +29,9 @@ type Props = {
 
 type Tab = 'general' | 'ddns' | 'notify' | 'about'
 type NotifyTab = 'channel' | 'category'
+type SettingsDraft = Settings & {
+  bark: Settings['bark'] & { device_key?: string; basic_password?: string }
+}
 
 const TIMEZONES = [
   'Asia/Shanghai',
@@ -47,8 +50,19 @@ const TABS: { key: Tab; label: string; icon: typeof SlidersHorizontal }[] = [
 ]
 
 /** 把接口拿到的设置整理成可编辑草稿：兼容老版本字段与空值 */
-function makeDraft(settings: Settings): Settings {
-  const draft = structuredClone(settings)
+function makeDraft(settings: Settings): SettingsDraft {
+  const draft: SettingsDraft = structuredClone(settings)
+  draft.bark ??= {
+    enabled: false,
+    url: '',
+    device_key_configured: false,
+    group: '',
+    sound: '',
+    basic_username: '',
+    basic_password_configured: false,
+  }
+  draft.bark.device_key = ''
+  draft.bark.basic_password = ''
   // 老版本的响应里只有单条 record，补成数组，后面全按数组处理
   if (!Array.isArray(draft.ddns.records)) draft.ddns.records = []
   if (draft.ddns.records.length === 0 && draft.ddns.record) {
@@ -122,7 +136,7 @@ export default function SettingsView({ settings, onSaved, onDirtyChange }: Props
     )
   }, [form, newUsername, newPassword])
 
-  function patch(updater: (draft: Settings) => void) {
+  function patch(updater: (draft: SettingsDraft) => void) {
     setForm((current) => {
       const draft = structuredClone(current)
       updater(draft)
@@ -191,6 +205,15 @@ export default function SettingsView({ settings, onSaved, onDirtyChange }: Props
           method: form.webhook.method,
           headers: (form.webhook as unknown as { headers?: string }).headers || '',
           body: form.webhook.body,
+        },
+        bark: {
+          enabled: form.bark.enabled,
+          url: form.bark.url,
+          device_key: form.bark.device_key,
+          group: form.bark.group,
+          sound: form.bark.sound,
+          basic_username: form.bark.basic_username,
+          basic_password: form.bark.basic_password,
         },
         new_username: newUsername || undefined,
         new_password: newPassword || undefined,
@@ -898,6 +921,90 @@ export default function SettingsView({ settings, onSaved, onDirtyChange }: Props
                       ) : (
                         <Send size={14} />
                       )}
+                      发送测试
+                    </button>
+                    <hr style={{ border: 0, borderTop: '1px solid var(--line)', margin: '6px 0' }} />
+
+                    <div className="section-head" style={{ marginBottom: 2 }}>
+                      <h2>Bark</h2>
+                    </div>
+                    <Switch
+                      label="启用 Bark"
+                      checked={form.bark.enabled}
+                      onChange={(value) => patch((draft) => (draft.bark.enabled = value))}
+                    />
+                    <div className="grid-2">
+                      <div className="field">
+                        <label htmlFor="bark-url">Bark 服务器地址</label>
+                        <input
+                          id="bark-url"
+                          className="input"
+                          value={form.bark.url}
+                          onChange={(event) => patch((draft) => (draft.bark.url = event.target.value))}
+                          placeholder="https://api.day.app"
+                        />
+                        <div className="hint">留空使用官方服务器，自建服务请填写服务器地址。</div>
+                      </div>
+                      <div className="field">
+                        <label htmlFor="bark-device-key">设备密钥</label>
+                        <input
+                          id="bark-device-key"
+                          type="password"
+                          autoComplete="new-password"
+                          className="input"
+                          value={form.bark.device_key}
+                          onChange={(event) => patch((draft) => (draft.bark.device_key = event.target.value))}
+                          placeholder={form.bark.device_key_configured ? '已保存，留空沿用' : '从 Bark App 复制设备密钥'}
+                        />
+                      </div>
+                    </div>
+                    <div className="grid-2">
+                      <div className="field">
+                        <label htmlFor="bark-group">通知分组（可选）</label>
+                        <input
+                          id="bark-group"
+                          className="input"
+                          value={form.bark.group}
+                          onChange={(event) => patch((draft) => (draft.bark.group = event.target.value))}
+                        />
+                      </div>
+                      <div className="field">
+                        <label htmlFor="bark-sound">铃声（可选）</label>
+                        <input
+                          id="bark-sound"
+                          className="input"
+                          value={form.bark.sound}
+                          onChange={(event) => patch((draft) => (draft.bark.sound = event.target.value))}
+                          placeholder="Bark 铃声名称"
+                        />
+                      </div>
+                    </div>
+                    <div className="grid-2">
+                      <div className="field">
+                        <label htmlFor="bark-basic-username">Basic 认证账号（可选）</label>
+                        <input
+                          id="bark-basic-username"
+                          className="input"
+                          value={form.bark.basic_username}
+                          onChange={(event) => patch((draft) => (draft.bark.basic_username = event.target.value))}
+                          placeholder="留空关闭 Basic 认证"
+                        />
+                      </div>
+                      <div className="field">
+                        <label htmlFor="bark-basic-password">Basic 认证密码（可选）</label>
+                        <input
+                          id="bark-basic-password"
+                          type="password"
+                          autoComplete="new-password"
+                          className="input"
+                          value={form.bark.basic_password}
+                          onChange={(event) => patch((draft) => (draft.bark.basic_password = event.target.value))}
+                          placeholder={form.bark.basic_password_configured ? '已保存，留空沿用' : '启用 Basic 认证时填写'}
+                        />
+                      </div>
+                    </div>
+                    <button className="btn" onClick={() => test('bark')} disabled={testing !== ''}>
+                      {testing === 'bark' ? <LoaderCircle size={14} className="spin" /> : <Send size={14} />}
                       发送测试
                     </button>
                   </>
