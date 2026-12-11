@@ -579,7 +579,7 @@ function ServerTable({
                     title={
                       server.traffic_probe_gb == null
                         ? undefined
-                        : `CDT api ${
+                        : `api ${
                             server.traffic_api_gb == null
                               ? '—'
                               : gb(server.traffic_api_gb)

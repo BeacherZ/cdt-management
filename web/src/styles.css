@@ -2457,11 +2457,9 @@ input[type='number']::-webkit-inner-spin-button {
   color: var(--ink-soft);
   white-space: nowrap;
   /* 判定值改两位小数后行与行的位数会不一样（8.20 / 92.30 / 148.60）。
-     盒子按最长那个数（6 字符）定宽，后面的「/ 200 GB」就不会跟着忽左忽右；
-     数字本身左对齐，才与表头「流量 / 配额」同一起点（右对齐时短数字会被推走 2ch）。 */
-  display: inline-block;
-  min-width: 6ch;
-  text-align: left;
+     不给固定宽度：定宽盒子会让短数字与后面的「/ 200 GB」之间空出一截；
+     左对齐 + 等宽数字，数字紧贴配额，起点也与表头「流量 / 配额」一致。 */
+  font-variant-numeric: tabular-nums;
 }
 
 .server-table-muted {
