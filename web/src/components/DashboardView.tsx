@@ -1,6 +1,7 @@
 import {
   Activity,
   AlertTriangle,
+  Network,
   CheckCircle2,
   ChevronDown,
   Cloud,
@@ -30,6 +31,7 @@ const EVENT_ICON: Record<string, typeof Info> = {
   shift_done: Zap,
   shift_failover: AlertTriangle,
   manual: Repeat,
+  eip_replace: Network,
   group_new: UserPlus,
   group_dissolve: UserMinus,
   breaker: ShieldAlert,

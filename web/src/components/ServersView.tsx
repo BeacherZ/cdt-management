@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import {
   AlertTriangle,
+  Network,
   GripVertical,
   Globe2,
   Hand,
@@ -89,6 +90,7 @@ type Props = {
   onAddToKeepalive: (server: Server) => void
   onBilling: (server: Server) => void
   onReorder: (orderedIds: number[]) => void
+  onEip: (server: Server) => void
 }
 
 type ViewMode = 'card' | 'list'
@@ -138,6 +140,7 @@ export default function ServersView({
   onAddToKeepalive,
   onBilling,
   onReorder,
+  onEip,
 }: Props) {
   const [viewMode, setViewMode] = useState<ViewMode>('card')
   // 归属筛选：'all' = 不过滤，其余见 ownerKeyOf
@@ -284,6 +287,7 @@ export default function ServersView({
           onAction={onAction}
           onAddToKeepalive={onAddToKeepalive}
           onBilling={onBilling}
+          onEip={onEip}
         />
       ) : (
         <div className="server-grid">
@@ -331,6 +335,7 @@ export default function ServersView({
                   </Badge>
                   <strong title={server.label}>{server.label}</strong>
                   <div className="actions">
+                    <EipButton server={server} onClick={() => onEip(server)} />
                     <button
                       className="btn ghost icon sm"
                       title="刷新状态"
@@ -451,6 +456,15 @@ export default function ServersView({
   )
 }
 
+function EipButton({ server, onClick }: { server: Server; onClick: () => void }) {
+  const label = server.eip_pending ? '查看更换 EIP 进度' : '更换 EIP'
+  return (
+    <button type="button" className="btn ghost icon sm" title={label} aria-label={label} onClick={onClick}>
+      {server.eip_pending ? <LoaderCircle size={13} className="spin" /> : <Network size={13} />}
+    </button>
+  )
+}
+
 /** 表格视图：一屏看全所有实例的核心字段，适合机器多的时候快速对比 */
 function ServerTable({
   servers,
@@ -463,6 +477,7 @@ function ServerTable({
   onAction,
   onAddToKeepalive,
   onBilling,
+  onEip,
 }: {
   servers: Server[]
   owners: Map<number, Managed>
@@ -474,6 +489,7 @@ function ServerTable({
   onAction: (server: Server, action: 'start' | 'stop') => void
   onAddToKeepalive: (server: Server) => void
   onBilling: (server: Server) => void
+  onEip: (server: Server) => void
 }) {
   return (
     <div className="card server-table-card">
@@ -595,6 +611,7 @@ function ServerTable({
                 </td>
                 <td data-label="操作">
                   <div className="server-table-actions">
+                    <EipButton server={server} onClick={() => onEip(server)} />
                     <button
                       className="btn ghost icon sm"
                       title="刷新状态"

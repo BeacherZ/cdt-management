@@ -36,6 +36,7 @@ import BalanceView from './components/BalanceView'
 import GroupDialog from './components/GroupDialog'
 import SettingsView from './components/SettingsView'
 import ConfirmDialog from './components/ConfirmDialog'
+import EipDialog from './components/EipDialog'
 import DNSView from './components/DNSView'
 import { Badge, Modal, OwnerIcon } from './components/ui'
 import { ownerIcon, ownerLabel, ownerTone } from './owners'
@@ -171,6 +172,7 @@ export default function App() {
   const [busyServer, setBusyServer] = useState<number | null>(null)
   const [billingServer, setBillingServer] = useState<number | null>(null)
   const [busyGroup, setBusyGroup] = useState<number | null>(null)
+  const [eipServer, setEipServer] = useState<Server | null>(null)
   const [serverDialog, setServerDialog] = useState<{ open: boolean; server: Server | null }>({
     open: false,
     server: null,
@@ -903,6 +905,7 @@ export default function App() {
             onAction={(server, action) => serverAction(server.id, action)}
             onBilling={serverBilling}
             onReorder={reorderServers}
+            onEip={setEipServer}
             onAddToKeepalive={(server) => {
               if (keepaliveIds.has(server.id)) {
                 toast('这台已经在单机保活里了', 'info')
@@ -975,6 +978,10 @@ export default function App() {
           {settings.dry_run && <Badge tone="amber">DRY RUN</Badge>}
         </div>
       </main>
+
+      {eipServer && (
+        <EipDialog server={eipServer} onClose={() => setEipServer(null)} onChange={loadAll} />
+      )}
 
       {serverDialog.open && (
         <ServerDialog

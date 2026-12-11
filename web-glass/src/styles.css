@@ -5088,6 +5088,48 @@ body:has(.overlay) .main-area {
   color: var(--muted-soft);
 }
 
+.eip-steps {
+  display: flex;
+  list-style: none;
+  gap: 5px;
+  margin: 0 0 8px;
+  padding: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.eip-steps li {
+  flex: 1;
+  border-bottom: 2px solid var(--line);
+  padding-bottom: 5px;
+}
+
+.eip-steps [aria-current='step'] {
+  color: var(--ink);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+.eip-preview {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr));
+  gap: 8px 14px;
+  margin: 2px 0;
+  padding: 10px 12px;
+  font-size: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+
+.eip-preview dt {
+  color: var(--muted);
+}
+
+.eip-preview dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
 /* ------------------------------------------------------------ 设置子界面 */
 
 /* 设置从右侧抽屉改成独立页面：左侧竖向子菜单 + 右侧内容卡片 + 吸底保存条 */

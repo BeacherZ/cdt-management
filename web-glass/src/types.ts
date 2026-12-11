@@ -95,6 +95,7 @@ export type Server = {
   /** 阿里云返回的真实停机模式（选了节省停机但规格不支持时会是 KeepCharging） */
   stopped_mode: string
   public_ip: string
+  eip_pending?: boolean
   traffic_checked_at: number
   status_checked_at: number
   secret_configured: boolean
