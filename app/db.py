@@ -249,6 +249,24 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts DESC);
 
+CREATE TABLE IF NOT EXISTS eip_replacements (
+    event_id    INTEGER PRIMARY KEY,
+    request_id  TEXT    NOT NULL UNIQUE,
+    server_id   INTEGER NOT NULL,
+    stage       TEXT    NOT NULL DEFAULT 'queued',
+    retry_at    INTEGER NOT NULL DEFAULT 0,
+    data        TEXT    NOT NULL DEFAULT '{}'
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_eip_replacements_active
+    ON eip_replacements(server_id) WHERE stage <> 'finished';
+CREATE INDEX IF NOT EXISTS idx_eip_replacements_server
+    ON eip_replacements(server_id, event_id DESC);
+
+CREATE TABLE IF NOT EXISTS mock_eip_resources (
+    instance_key TEXT PRIMARY KEY,
+    resources    TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS flags (
     key        TEXT PRIMARY KEY,
     created_at INTEGER NOT NULL DEFAULT 0,

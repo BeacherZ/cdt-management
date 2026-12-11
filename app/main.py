@@ -90,7 +90,10 @@ def create_app() -> FastAPI:
             if not entry.exists():
                 entry = static / "index.html"
             html = entry.read_text(encoding="utf-8")
-            return HTMLResponse(html.replace("<head>", "<head>" + _boot_script(), 1))
+            return HTMLResponse(
+                html.replace("<head>", "<head>" + _boot_script(), 1),
+                headers={"Cache-Control": "no-cache"},
+            )
     else:
 
         @app.get("/")

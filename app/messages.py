@@ -332,6 +332,15 @@ def _titled(kind: str, emoji: str, title: str, body: str) -> notify.Message:
     return _message(kind, f"{emoji} <b>{title}</b>", title, body)
 
 
+def eip_replace(title: str, label: str, detail: str) -> notify.Message:
+    return notify.Message(
+        kind="eip_replace",
+        title=title,
+        html=f"🌐 <b>{html_lib.escape(title)}</b>\n\n{html_lib.escape(label)}\n{html_lib.escape(detail)}",
+        text=f"🌐 {title}\n\n{label}\n{detail}",
+    )
+
+
 # --------------------------------------------------------------------------
 # 块
 # --------------------------------------------------------------------------

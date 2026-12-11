@@ -382,25 +382,31 @@ def get_instance_bill(account: dict, cycle: str) -> dict[str, Any]:
     return {"total": round(total, 2), "site": site}
 
 
-def _client(account: dict, region: str | None = None) -> "AcsClient":
+def _client(account: dict, region: str | None = None, *, auto_retry: bool = True) -> "AcsClient":
     if not _SDK_READY:
         raise AliyunError("阿里云 SDK 未安装，无法调用真实接口")
     return AcsClient(
         account["access_key_id"],
         account["access_key_secret"],
         region or account["region_id"],
+        auto_retry=auto_retry,
         timeout=int(settings.HTTP_TIMEOUT),
     )
 
 
 class InstanceInfo:
-    __slots__ = ("status", "stopped_mode", "public_ip", "region_id")
+    __slots__ = ("status", "stopped_mode", "public_ip", "region_id", "eip_id", "eip_detachable")
 
-    def __init__(self, status: str, stopped_mode: str, public_ip: str, region_id: str = "") -> None:
+    def __init__(
+        self, status: str, stopped_mode: str, public_ip: str, region_id: str = "",
+        eip_id: str = "", eip_detachable: bool = True,
+    ) -> None:
         self.status = status
         self.stopped_mode = stopped_mode
         self.public_ip = public_ip
         self.region_id = region_id
+        self.eip_id = eip_id
+        self.eip_detachable = eip_detachable
 
     def to_dict(self) -> dict[str, str]:
         return {
@@ -580,11 +586,13 @@ def get_instance(account: dict) -> InstanceInfo:
         with _MOCK_LOCK:
             state = _mock(account)
             _mock_advance(state)
+            eip = _mock_instance_eip(account, state)
             return InstanceInfo(
                 state["status"],
                 state["stopped_mode"],
                 state["public_ip"],
                 str(account.get("region_id") or ""),
+                eip,
             )
     client = _client(account)
     request = DescribeInstancesRequest.DescribeInstancesRequest()
@@ -608,13 +616,16 @@ def get_instance(account: dict) -> InstanceInfo:
     status = str(instance.get("Status") or "")
     mode = str(instance.get("StoppedMode") or "")
     region = str(instance.get("RegionId") or instance.get("ZoneId") or "").strip()
-    eip = (instance.get("EipAddress") or {}).get("IpAddress")
-    if eip:
-        public_ip = str(eip)
+    eip = instance.get("EipAddress") or {}
+    if eip.get("IpAddress"):
+        public_ip = str(eip["IpAddress"])
     else:
         addresses = (instance.get("PublicIpAddress") or {}).get("IpAddress") or []
         public_ip = str(addresses[0]) if addresses else ""
-    return InstanceInfo(status, mode, public_ip, region)
+    return InstanceInfo(
+        status, mode, public_ip, region, str(eip.get("AllocationId") or ""),
+        str(eip.get("IsSupportUnassociate", True)).lower() != "false",
+    )
 
 
 def _error_code(exc: Exception) -> str:
@@ -722,3 +733,306 @@ def stop_instance(account: dict, mode: str = "StopCharging", fallback: bool = Fa
                     f"停止实例失败：{brief_error(retry_exc)}", kind=classify_error(retry_exc)
                 ) from retry_exc
         raise AliyunError(f"停止实例失败：{brief_error(exc)}", kind=classify_error(exc)) from exc
+
+
+# --------------------------------------------------------------------------
+# VPC 弹性公网 IP
+# --------------------------------------------------------------------------
+
+class EIPRequestError(AliyunError):
+    """uncertain 表示无法根据接口返回确认写操作有没有受理。"""
+
+    def __init__(self, message: str, *, uncertain: bool = True) -> None:
+        super().__init__(message)
+        self.uncertain = uncertain
+
+
+def _vpc_eip_request(account: dict, action: str, **params: Any) -> dict[str, Any]:
+    region = account["region_id"]
+    # 写操作由业务层核对状态后处理，避免 SDK 自行发出新的请求。
+    client = _client(account, auto_retry=False)
+    request = CommonRequest()
+    request.set_domain(f"vpc.{region}.aliyuncs.com")
+    request.set_protocol_type("https")
+    request.set_version("2016-04-28")
+    request.set_action_name(action)
+    request.set_method("POST")
+    request.add_query_param("RegionId", region)
+    for key, value in params.items():
+        request.add_query_param(key, value)
+    try:
+        return json.loads(client.do_action_with_exception(request).decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        code = _error_code(exc)
+        status = getattr(exc, "get_http_status", lambda: None)()
+        # 业务拒绝与传输/服务端中断区别对待。限流和冲突也需要读回实际状态。
+        rejected = (
+            str(status) in ("400", "401", "403", "404")
+            and bool(code) and not any(word in code.lower() for word in (
+                "sdk.", "timeout", "throttl", "internal", "busy", "conflict",
+            ))
+        )
+        detail = (
+            f"当前 RAM 凭据未获准执行 vpc:{action}"
+            if code == "Forbidden.RAM"
+            else brief_error(exc)
+        )
+        raise EIPRequestError(detail, uncertain=not rejected) from exc
+
+
+def describe_eip(account: dict, *, allocation_id: str = "", name: str = "") -> dict[str, Any] | None:
+    """按已知资源 ID 或本次操作独有的名称查询，空结果与读失败分开。"""
+    if bool(allocation_id) == bool(name):
+        raise ValueError("查询 EIP 必须提供 AllocationId 或名称")
+    field, value = ("AllocationId", allocation_id) if allocation_id else ("Name", name)
+    if settings.DRY_RUN:
+        with _MOCK_LOCK:
+            resources = _mock_eips(account)
+            matches = [dict(row) for row in resources.values() if row.get(field) == value]
+    else:
+        params = {"AllocationId": allocation_id} if allocation_id else {"EipName": name}
+        payload = _vpc_eip_request(account, "DescribeEipAddresses", **params, PageSize=10)
+        rows = (payload.get("EipAddresses") or {}).get("EipAddress") or []
+        if str(payload.get("TotalCount")) != str(len(rows)) or not isinstance(rows, list):
+            raise EIPRequestError("EIP 查询结果不完整")
+        matches = [row for row in rows if row.get(field) == value]
+        if len(matches) != len(rows):
+            raise EIPRequestError("EIP 查询结果与筛选条件不一致")
+    if len(matches) > 1:
+        raise EIPRequestError("EIP 查询返回多个匹配资源")
+    return matches[0] if matches else None
+
+
+def allocate_eip(account: dict, profile: dict[str, str], name: str, token: str) -> str:
+    if settings.DRY_RUN:
+        with _MOCK_LOCK:
+            resources = _mock_eips(account)
+            allocation_id = f"eip-mock-{token}"
+            octets = int(token[:4], 16) % (254 * 254)
+            resources.setdefault(allocation_id, {
+                **profile, "ChargeType": profile["InstanceChargeType"],
+                "AllocationId": allocation_id, "Name": name,
+                "IpAddress": f"47.246.{octets // 254 + 1}.{octets % 254 + 1}",
+                "Status": "Available", "InstanceId": "", "InstanceType": "",
+            })
+            _store_mock_eips(account, resources)
+            return allocation_id
+    payload = _vpc_eip_request(account, "AllocateEipAddress", **profile, Name=name, ClientToken=token)
+    allocation_id = str(payload.get("AllocationId") or "")
+    if not allocation_id:
+        raise EIPRequestError("申请接口未返回 AllocationId")
+    return allocation_id
+
+
+def associate_eip(account: dict, allocation_id: str, token: str) -> None:
+    if settings.DRY_RUN:
+        _mock_eip_change(account, allocation_id, "Associating", "InUse")
+        return
+    _vpc_eip_request(
+        account, "AssociateEipAddress", AllocationId=allocation_id, ClientToken=token,
+        InstanceType="EcsInstance", InstanceId=account["instance_id"],
+    )
+
+
+def unassociate_eip(account: dict, allocation_id: str, token: str) -> None:
+    if settings.DRY_RUN:
+        _mock_eip_change(account, allocation_id, "Unassociating", "Available")
+        return
+    _vpc_eip_request(
+        account, "UnassociateEipAddress", AllocationId=allocation_id, ClientToken=token,
+        InstanceType="EcsInstance", InstanceId=account["instance_id"],
+    )
+
+
+def release_eip(account: dict, allocation_id: str) -> None:
+    if settings.DRY_RUN:
+        _mock_eip_change(account, allocation_id, "Releasing", "")
+        return
+    _vpc_eip_request(account, "ReleaseEipAddress", AllocationId=allocation_id)
+
+
+def describe_bandwidth_package(account: dict, package_id: str) -> dict[str, Any] | None:
+    if settings.DRY_RUN:
+        with _MOCK_LOCK:
+            return _mock_bandwidth_package(account, package_id)
+    payload = _vpc_eip_request(
+        account, "DescribeCommonBandwidthPackages", BandwidthPackageId=package_id, PageSize=10,
+    )
+    rows = (payload.get("CommonBandwidthPackages") or {}).get("CommonBandwidthPackage") or []
+    if not isinstance(rows, list) or str(payload.get("TotalCount")) != str(len(rows)):
+        raise EIPRequestError("共享带宽包查询结果不完整")
+    if len(rows) > 1 or (rows and rows[0].get("BandwidthPackageId") != package_id):
+        raise EIPRequestError("共享带宽包查询结果与请求不一致")
+    return rows[0] if rows else None
+
+
+def add_bandwidth_package_ip(account: dict, package_id: str, allocation_id: str, token: str) -> None:
+    if settings.DRY_RUN:
+        _mock_bandwidth_package_change(account, package_id, allocation_id, joining=True)
+        return
+    _vpc_eip_request(
+        account, "AddCommonBandwidthPackageIp", BandwidthPackageId=package_id,
+        IpInstanceId=allocation_id, IpType="EIP", ClientToken=token,
+    )
+
+
+def remove_bandwidth_package_ip(account: dict, package_id: str, allocation_id: str, token: str) -> None:
+    if settings.DRY_RUN:
+        _mock_bandwidth_package_change(account, package_id, allocation_id, joining=False)
+        return
+    _vpc_eip_request(
+        account, "RemoveCommonBandwidthPackageIp", BandwidthPackageId=package_id,
+        IpInstanceId=allocation_id, ClientToken=token,
+    )
+
+
+def _load_mock_eips(account: dict, state: dict[str, Any]) -> None:
+    from . import db
+
+    if state.get("eip_store_checked") or not db._initialized:
+        return
+    state["eip_store_checked"] = True
+    row = db.query_one(
+        "SELECT resources FROM mock_eip_resources WHERE instance_key=?", (_mock_eip_key(account),),
+    )
+    if row:
+        state["eips"] = json.loads(row["resources"])
+        state["public_ip"] = next((
+            eip["IpAddress"] for eip in state["eips"].values()
+            if eip["Status"] in ("InUse", "Unassociating")
+        ), "")
+
+
+def _mock_instance_eip(account: dict, state: dict[str, Any]) -> str:
+    _load_mock_eips(account, state)
+    if "eips" in state:
+        for row in _mock_eips(account).values():
+            if row["Status"] in ("InUse", "Unassociating"):
+                return str(row["AllocationId"])
+        return ""
+    return _mock_initial_eip(account)
+
+
+def _mock_initial_eip(account: dict) -> str:
+    digest = hashlib.sha256(_mock_eip_key(account).encode()).hexdigest()[:16]
+    return f"eip-mock-{digest}"
+
+
+def _mock_eips(account: dict) -> dict[str, dict]:
+    state = _mock(account)
+    _load_mock_eips(account, state)
+    if "eips" not in state:
+        allocation_id = _mock_initial_eip(account)
+        state["eips"] = {allocation_id: {
+            "AllocationId": allocation_id, "IpAddress": state["public_ip"], "Status": "InUse",
+            "InstanceId": account["instance_id"], "InstanceType": "EcsInstance",
+            "Bandwidth": "200", "ISP": "BGP", "ChargeType": "PostPaid",
+            "InternetChargeType": "PayByTraffic", "Netmode": "public",
+        }}
+    resources = state["eips"]
+    changed = False
+    now = time.time()
+    for allocation_id, row in list(resources.items()):
+        if "_package_until" in row and now >= row["_package_until"]:
+            changed = True
+            del row["_package_until"]
+            if row.pop("_package_action") == "join":
+                row["Bandwidth"] = row["BandwidthPackageBandwidth"]
+            else:
+                row["Bandwidth"] = row.pop("EipBandwidth")
+                for field in ("BandwidthPackageId", "BandwidthPackageBandwidth", "BandwidthPackageType",
+                              "_package_charge_type"):
+                    row.pop(field, None)
+        if "_until" not in row or now < row["_until"]:
+            continue
+        changed = True
+        del row["_until"]
+        target = row.pop("_target")
+        if not target:
+            del resources[allocation_id]
+            continue
+        row["Status"] = target
+        attached = target == "InUse"
+        row["InstanceId"] = account["instance_id"] if attached else ""
+        row["InstanceType"] = "EcsInstance" if attached else ""
+        state["public_ip"] = row["IpAddress"] if attached else ""
+    if changed:
+        _store_mock_eips(account, resources)
+    return resources
+
+
+def _mock_eip_key(account: dict) -> str:
+    return f"{account.get('region_id') or ''}:{_mock_key(account)}"
+
+
+def _store_mock_eips(account: dict, resources: dict[str, dict]) -> None:
+    from . import db
+
+    db.execute(
+        "INSERT INTO mock_eip_resources(instance_key,resources) VALUES (?,?) "
+        "ON CONFLICT(instance_key) DO UPDATE SET resources=excluded.resources",
+        (_mock_eip_key(account), json.dumps(resources)),
+    )
+
+
+def _mock_eip_change(account: dict, allocation_id: str, status: str, target: str) -> None:
+    with _MOCK_LOCK:
+        resources = _mock_eips(account)
+        row = resources.get(allocation_id)
+        expected = "InUse" if status == "Unassociating" else "Available"
+        if row is None or row["Status"] != expected:
+            raise EIPRequestError("模拟 EIP 状态不允许此操作", uncertain=False)
+        if status == "Releasing" and row.get("BandwidthPackageId"):
+            raise EIPRequestError("模拟 EIP 必须先移出共享带宽包", uncertain=False)
+        if status == "Associating" and any(other["Status"] in (
+            "InUse", "Unassociating", "Associating"
+        ) for other in resources.values()):
+            raise EIPRequestError("模拟实例仍有 EIP 关联", uncertain=False)
+        row.update(Status=status, _until=time.time() + _mock_op_delay(), _target=target)
+        _store_mock_eips(account, resources)
+        _mock_eips(account)
+
+
+def _mock_bandwidth_package(account: dict, package_id: str) -> dict | None:
+    members = [row for row in _mock_eips(account).values() if row.get("BandwidthPackageId") == package_id]
+    if not members:
+        return None
+    first = members[0]
+    states = {"join": "BINDING", "leave": "UNBINDING"}
+    return {
+        "BandwidthPackageId": package_id, "RegionId": account["region_id"],
+        "Bandwidth": first["BandwidthPackageBandwidth"], "ISP": first["ISP"],
+        "Status": "Available", "BusinessStatus": "Normal", "BizType": "Default",
+        "InstanceChargeType": "PostPaid",
+        "InternetChargeType": first.get("_package_charge_type", "PayByDominantTraffic"),
+        "PublicIpAddresses": {"PublicIpAddresse": [{
+            "AllocationId": row["AllocationId"], "IpInstanceId": row["AllocationId"], "IpType": "EIP",
+            "BandwidthPackageIpRelationStatus": states.get(row.get("_package_action"), "BINDED"),
+            "CommonBandwidthPackageIpBandwidth": row.get("CommonBandwidthPackageIpBandwidth", ""),
+        } for row in members]},
+    }
+
+
+def _mock_bandwidth_package_change(account: dict, package_id: str, allocation_id: str, *, joining: bool) -> None:
+    with _MOCK_LOCK:
+        package = _mock_bandwidth_package(account, package_id)
+        resources = _mock_eips(account)
+        row = resources.get(allocation_id)
+        if package is None or row is None or row["Status"] != "Available" or row.get("_package_action"):
+            raise EIPRequestError("模拟 EIP 状态不允许修改共享带宽包", uncertain=False)
+        current_package = row.get("BandwidthPackageId")
+        if joining:
+            if current_package or row["ISP"] != package["ISP"]:
+                raise EIPRequestError("模拟 EIP 的包归属或线路不符合加包条件", uncertain=False)
+            row.update(
+                EipBandwidth=row["Bandwidth"], BandwidthPackageId=package_id,
+                BandwidthPackageType="CommonBandwidthPackage", BandwidthPackageBandwidth=package["Bandwidth"],
+                _package_charge_type=package["InternetChargeType"], _package_action="join",
+            )
+        elif current_package == package_id:
+            row["_package_action"] = "leave"
+        else:
+            raise EIPRequestError("模拟 EIP 不在此共享带宽包", uncertain=False)
+        row["_package_until"] = time.time() + _mock_op_delay()
+        _store_mock_eips(account, resources)
+        _mock_eips(account)
