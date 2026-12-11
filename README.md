@@ -1,6 +1,6 @@
 # CDT-Management
 
-**Docker 搭建的网页管理面板：阿里云 CDT 实例的单机保活 + 多机联合换班 + 多机流量均衡 + DDNS + 通知。**
+**Docker 搭建的网页管理面板：阿里云 CDT 实例的单机保活 + 多机联合换班 + 多机流量均衡 + 更换 EIP + DDNS + 通知。**
 
 四个模块各管一段，互不干扰：
 
@@ -168,9 +168,32 @@
 
 **目的**：换了弹性 IP 不用手改 DNS；换班组和均衡组绑定的域名始终指向当班那台，成员部署同样的服务即可无感切换。
 
+### 更换 EIP
+
+在「实例管理」的实例卡片或列表操作列点击「更换 EIP」，按 **准备 → 核对配置 → 确认执行** 操作。核对页会显示阿里云返回的公网 IP、峰值带宽、线路、计费方式、资源组和共享带宽包信息。确认后才会申请新 EIP。两套界面都能查看旧 IP、新 IP 和处理进度，完整事件可在「运行概览 → 最近事件」查看。
+
+支持状态稳定的运行中或已停止 ECS，要求已绑定可解绑的后付费按流量 EIP。普通共享带宽包内的这类 EIP 也支持，切换期间原包需要容纳两个 EIP。固定公网 IP、地址池、二级限速或启用高级保护的 EIP 暂不支持。执行前请给该实例使用的 AccessKey 所属 RAM 用户配置[更换 EIP 所需权限](#更换-eip-所需权限)。
+
+<details>
+<summary>切换、DDNS 和费用</summary>
+
+- 新 EIP 沿用旧 EIP 的独立峰值带宽、线路、计费方式和接口返回的资源组。使用共享带宽包时，先将新 EIP 加入原包并核验，再切换绑定。账号的 CDT 开通状态及阿里云地域、线路规则决定实际计费。
+- 面板等阿里云确认旧 EIP 已解绑、新 EIP 已绑定后刷新实例 IP。任务与面板的换班、流量均衡、保活和 DDNS 调度互斥。切换会短暂中断公网连接，ECS 无需重启。
+- 运行中的实例是域名当前服务目标，且 Cloudflare 的唯一 A 记录仍指向旧 IP 时，面板立即更新该记录。DDNS 失败会写入事件，并随更换结果发往已启用的通知渠道。旧 EIP 仍会进入释放流程，域名可能暂时继续指向旧 IP。
+- **闲置 EIP 会收费。** 新旧 EIP 短暂共存也可能产生费用，以阿里云账单为准。旧 EIP 释放失败时保留新 IP，每 5 分钟重试清理，事件中会显示 AllocationId。
+- 新绑定确认前发生故障时，面板尝试恢复旧绑定并回收这次申请的新 EIP。容器重启后使用同一数据卷和有效的原 AccessKey 继续处理。申请结果不明时，最多按本次的 `cdt-eip-…` 资源名查找 10 分钟。
+
+开发环境使用 `CDT_DRY_RUN=1` 模拟完整流程，`CDT_MOCK_OP_DELAY` 控制模拟操作的延迟。`python scripts/test_eip.py` 覆盖切换、超时、回滚和重启恢复。
+
+</details>
+
 ### 通知
 
-**说明**：支持 Telegram、邮件、Webhook 三类渠道，可同时开启。
+支持 Telegram、邮件、Webhook 和 Bark。事件会逐一推送到所有启用且已配置的渠道，单个渠道失败时仍会尝试其余渠道。
+
+在「设置 → 通知 → 通知渠道 → Bark」中填写 Bark App 的设备密钥。服务器地址留空使用 `https://api.day.app`，也可以填写自建服务器地址。通知分组、铃声和 HTTP Basic 认证可选。Basic 认证账号留空时关闭认证。可以先用「发送测试」验证当前表单，再保存配置。
+
+Bark 使用 `POST /push` 发送 UTF-8 JSON。自建服务经 Cloudflare 代理时，若测试显示安全验证，可用错误里的 Ray ID 在「Security → Analytics → Events」查触发规则。免费版 Bot Fight Mode 的开关位于「Security → Settings → Bot traffic」，作用范围是整个站点。 [Cloudflare Bot Fight Mode](https://developers.cloudflare.com/bots/get-started/bot-fight-mode/)
 
 <details>
 <summary>通知示例（点击查看大图）</summary>
@@ -271,7 +294,7 @@ curl -fsSL https://raw.githubusercontent.com/BeacherZ/cdt-management/main/instal
 
 ## 🔑阿里云 RAM 权限
 
-完整使用需给当前用户添加以下三种 RAM 权限（RAM 访问控制 → 身份管理 → 用户 → 权限管理）：
+在「RAM 访问控制 → 身份管理 → 用户」找到面板所填 AccessKey 所属的 RAM 用户，在「权限管理」为该用户授权。基础功能使用以下系统策略：
 
 | RAM 权限 | 用在哪 |
 | --- | --- |
@@ -284,6 +307,17 @@ curl -fsSL https://raw.githubusercontent.com/BeacherZ/cdt-management/main/instal
 - 国内站和国际站的 AK 不通用，一台实例一套凭据
 - RAM 控制台：[国内站](https://ram.console.aliyun.com/users) · [国际站](https://ram.console.alibabacloud.com/users)
 
+### 更换 EIP 所需权限
+
+沿用实例原有的 AccessKey。在「RAM 访问控制 → 身份管理 → 用户 → 权限管理 → 新增授权」选择该 AccessKey 所属的 RAM 用户，搜索并勾选以下系统策略。
+
+| 系统策略 | 用途 |
+| --- | --- |
+| [`AliyunVPCReadOnlyAccess`](https://help.aliyun.com/zh/ram/developer-reference/aliyunvpcreadonlyaccess) | 查询当前 EIP 和共享带宽配置 |
+| [`AliyunVPCFullAccess`](https://help.aliyun.com/zh/ram/developer-reference/aliyunvpcfullaccess) | 申请、绑定、解绑和释放 EIP，以及将 EIP 加入或移出共享带宽包 |
+
+已有的 ECS 系统策略用于读取实例状态、核验新 EIP 绑定。仅授予 VPC 只读策略时，可查询配置，执行更换需要 VPC 完整权限。
+
 ## 🧭配置流程
 
 1. **实例管理** → 添加实例：填别名、Region、AccessKey ID/Secret、实例 ID、配额与超限阈值，按需选停机模式（默认节省停机）
@@ -294,7 +328,7 @@ curl -fsSL https://raw.githubusercontent.com/BeacherZ/cdt-management/main/instal
    - **闲散手动** → 什么都不加，留在实例列表里手动开关机；包年包月不进均衡组、抢占式只在测试时开机，都走这条
 3. **设置 → DDNS**：填 Cloudflare Token（或 Global API Key）、TTL，开启
 4. **DNS**：加域名记录，再把它绑到某台实例、某个换班组或某个均衡组（不绑就不会被同步）
-5. **设置 → 通知**：填 Telegram Bot Token + Chat ID，点「发送测试」确认能收到
+5. **设置 → 通知**：配置要用的渠道（Telegram、邮件、Webhook 或 Bark），点「发送测试」确认能收到
 6. 回「运行概览」点「立即同步」，看第一轮结果
 
 ## 💾数据放在哪
