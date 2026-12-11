@@ -407,23 +407,22 @@ export default function SettingsView({ settings, onSaved, onDirtyChange }: Props
                     />
                     <div className="hint">账单 / 余额是慢数据，默认 600（10 分钟）。</div>
                   </div>
-                </div>
-
-                <div className="field">
-                  <label htmlFor="pct">新建实例默认阈值（% 配额）</label>
-                  <input
-                    id="pct"
-                    className="input"
-                    type="number"
-                    min={50}
-                    max={100}
-                    value={form.traffic_threshold_pct}
-                    onChange={(event) =>
-                      patch((draft) => (draft.traffic_threshold_pct = event.target.value))
-                    }
-                  />
-                  <div className="hint">
-                    每台实例的绝对阈值在「实例管理」里单独配置；这里只是新增时的预填值。
+                  <div className="field">
+                    <label htmlFor="pct">新建实例默认阈值（% 配额）</label>
+                    <input
+                      id="pct"
+                      className="input"
+                      type="number"
+                      min={50}
+                      max={100}
+                      value={form.traffic_threshold_pct}
+                      onChange={(event) =>
+                        patch((draft) => (draft.traffic_threshold_pct = event.target.value))
+                      }
+                    />
+                    <div className="hint">
+                      每台实例的阈值在「实例管理」里单独配置，这里只是新增时的预填值。
+                    </div>
                   </div>
                 </div>
 
