@@ -189,6 +189,13 @@ SETTING_LABELS = {
     "notify_wh_method": "Webhook 方法",
     "notify_wh_body": "Webhook 请求体",
     "notify_wh_headers": "Webhook 请求头",
+    "notify_bark_enabled": "Bark 开关",
+    "notify_bark_url": "Bark 服务器地址",
+    "notify_bark_device_key": "Bark 设备密钥",
+    "notify_bark_group": "Bark 通知分组",
+    "notify_bark_sound": "Bark 铃声",
+    "notify_bark_basic_username": "Bark Basic 认证账号",
+    "notify_bark_basic_password": "Bark Basic 认证密码",
     "admin_username": "用户名",
     "admin_password": "登录密码",
 }
@@ -203,6 +210,20 @@ def _setting_labels(keys: list[str]) -> str:
     if len(names) > 8:
         return "、".join(names[:8]) + f" 等 {len(names)} 项"
     return "、".join(names)
+
+
+def _bark_updates(bark: dict[str, Any]) -> dict[str, str]:
+    updates = {}
+    if bark.get("enabled") is not None:
+        updates["notify_bark_enabled"] = "1" if bark["enabled"] else "0"
+    for key in ("url", "group", "sound", "basic_username"):
+        if bark.get(key) is not None:
+            updates[f"notify_bark_{key}"] = str(bark[key]).strip()
+    if device_key := str(bark.get("device_key") or "").strip():
+        updates["notify_bark_device_key"] = device_key
+    if bark.get("basic_password"):
+        updates["notify_bark_basic_password"] = str(bark["basic_password"])
+    return updates
 
 
 def _config_from_draft(payload: dict[str, Any]) -> dict[str, str]:
@@ -284,6 +305,7 @@ def _config_from_draft(payload: dict[str, Any]) -> dict[str, str]:
         if wh.get("headers"):
             cfg["notify_wh_headers"] = str(wh["headers"])
 
+    cfg.update(_bark_updates(payload.get("bark") or {}))
     return cfg
 
 _login_failures: dict[str, list[float]] = {}
@@ -937,6 +959,7 @@ def register(app: FastAPI) -> None:
                 "telegram": "telegram" in channels,
                 "email": "email" in channels,
                 "webhook": "webhook" in channels,
+                "bark": "bark" in channels,
             },
             # 概览页的事件窗口，最近 20 条；要翻更早的走 /api/v1/events（可传 limit）
             "events": repo.list_events(limit=OVERVIEW_EVENT_LIMIT),
@@ -1559,6 +1582,15 @@ def register(app: FastAPI) -> None:
                 "headers_configured": bool(config.get("notify_wh_headers")),
                 "body": config.get("notify_wh_body") or "",
             },
+            "bark": {
+                "enabled": config.get("notify_bark_enabled") == "1",
+                "url": config.get("notify_bark_url") or "",
+                "device_key_configured": bool(config.get("notify_bark_device_key")),
+                "group": config.get("notify_bark_group") or "",
+                "sound": config.get("notify_bark_sound") or "",
+                "basic_username": config.get("notify_bark_basic_username") or "",
+                "basic_password_configured": bool(config.get("notify_bark_basic_password")),
+            },
             "channels": notify.enabled_channels(config),
             "sdk_ready": aliyun.sdk_ready(),
             "dry_run": settings.DRY_RUN,
@@ -1719,6 +1751,8 @@ def register(app: FastAPI) -> None:
             if wh.get("headers"):
                 updates["notify_wh_headers"] = str(wh["headers"])
 
+        updates.update(_bark_updates(payload.get("bark") or {}))
+
         bumped_epoch: int | None = None
         new_session_user: str | None = None
         new_username = str(payload.get("new_username") or "").strip()
@@ -1784,7 +1818,7 @@ def register(app: FastAPI) -> None:
                 "detail": notify.safe_error(result.detail, config),
             }
 
-        if channel not in ("telegram", "email", "webhook"):
+        if channel not in ("telegram", "email", "webhook", "bark"):
             raise ValueError("未知渠道")
         message = notify.Message(
             kind="test",

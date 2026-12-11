@@ -362,6 +362,13 @@ DEFAULTS: dict[str, str] = {
     "notify_wh_method": "POST",
     "notify_wh_headers": "",
     "notify_wh_body": "",
+    "notify_bark_enabled": "0",
+    "notify_bark_url": "",
+    "notify_bark_device_key": "",
+    "notify_bark_group": "",
+    "notify_bark_sound": "",
+    "notify_bark_basic_username": "",
+    "notify_bark_basic_password": "",
 }
 
 

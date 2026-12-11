@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""通知渠道的健壮性测试：Webhook 模板转义、邮件发信人兜底。
+"""通知渠道测试：Webhook 模板、邮件、Bark 和凭据保护。
 
 不真发任何请求 —— requests / smtplib 全部换成记录参数的桩。
 跑法：python scripts/test_notify.py
@@ -13,6 +13,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -21,7 +22,7 @@ _TMP = tempfile.mkdtemp(prefix="cdt-notify-")
 os.environ["CDT_DATA_DIR"] = _TMP
 os.environ["CDT_DRY_RUN"] = "1"
 
-from app import notify  # noqa: E402
+from app import api, db, notify, repo  # noqa: E402
 
 
 class _FakeResponse:
@@ -170,6 +171,96 @@ class EmailFrom(unittest.TestCase):
         assert server.mail is not None
         self.assertEqual(server.mail[0], "bot@example.com")
         self.assertEqual(server.login_args, ("bot@example.com", "pass1234"))
+
+
+class Bark(unittest.TestCase):
+    def setUp(self):
+        self.config = {
+            "notify_bark_enabled": "1",
+            "notify_bark_device_key": "test-device-key",
+        }
+        self.message = notify.Message("test", "面板通知", "<b>正文</b>", "第一行\n第二行")
+        self.response = Mock(status_code=200)
+        self.response.json.return_value = {"code": 200}
+
+    def test_official_server_and_plain_text(self):
+        with patch.object(notify.requests, "post", return_value=self.response) as post:
+            notify.send(self.config, "bark", self.message)
+        self.assertEqual(post.call_args.args, ("https://api.day.app/push",))
+        request = post.call_args.kwargs
+        self.assertEqual(request["headers"]["Content-Type"], "application/json; charset=utf-8")
+        self.assertIn("第一行".encode("utf-8"), request["data"])
+        self.assertEqual(json.loads(request["data"]), {
+            "device_key": "test-device-key", "title": "面板通知", "body": "第一行\n第二行",
+        })
+        self.assertIsNone(post.call_args.kwargs["auth"])
+        self.assertFalse(post.call_args.kwargs["allow_redirects"])
+
+    def test_self_hosted_with_basic_auth_and_optional_fields(self):
+        self.config.update({
+            "notify_bark_url": "https://example.com/bark/push/",
+            "notify_bark_basic_username": "bark-user",
+            "notify_bark_basic_password": "bark-password",
+            "notify_bark_group": "面板",
+            "notify_bark_sound": "bell",
+        })
+        with patch.object(notify.requests, "post", return_value=self.response) as post:
+            notify.send(self.config, "bark", self.message)
+        self.assertEqual(post.call_args.args, ("https://example.com/bark/push",))
+        self.assertEqual(post.call_args.kwargs["auth"], ("bark-user", "bark-password"))
+        payload = json.loads(post.call_args.kwargs["data"])
+        self.assertEqual(payload["group"], "面板")
+        self.assertEqual(payload["sound"], "bell")
+
+    def test_forbidden_response_includes_safe_cloudflare_diagnostics(self):
+        self.response.status_code = 403
+        self.response.headers = {"CF-Mitigated": "challenge", "CF-Ray": "aabb112233445566-HKG"}
+        self.response.text = "private test-device-key"
+        with patch.object(notify.requests, "post", return_value=self.response):
+            with self.assertRaises(RuntimeError) as raised:
+                notify.send(self.config, "bark", self.message)
+        error = str(raised.exception)
+        self.assertIn("HTTP 403", error)
+        self.assertIn("Cloudflare 对此请求发起了安全验证", error)
+        self.assertIn("aabb112233445566-HKG", error)
+        self.assertNotIn("test-device-key", error)
+
+    def test_provider_error_and_redirect_fail_without_echoing_response(self):
+        self.response.json.return_value = {"code": 400, "message": "bad test-device-key"}
+        with patch.object(notify.requests, "post", return_value=self.response):
+            with self.assertRaisesRegex(RuntimeError, "^Bark 拒绝了推送请求$"):
+                notify.send(self.config, "bark", self.message)
+            self.response.status_code = 302
+            with self.assertRaisesRegex(RuntimeError, "HTTP 302"):
+                notify.send(self.config, "bark", self.message)
+
+    def test_other_channel_failure_still_sends_bark(self):
+        self.config.update({"notify_wh_enabled": "1", "notify_wh_url": "https://example.com/hook"})
+        with (
+            patch.object(notify.requests, "request", return_value=Mock(status_code=500)),
+            patch.object(notify.requests, "post", return_value=self.response) as post,
+            self.assertLogs("cdt-management.notify", level="WARNING"),
+        ):
+            results = notify.send_all(self.config, self.message)
+        self.assertEqual(results, {"webhook": "failed: Webhook 返回 HTTP 500", "bark": "ok"})
+        post.assert_called_once()
+
+    def test_draft_falls_back_to_encrypted_saved_secrets(self):
+        db.init_db()
+        self.assertEqual(repo.get_settings()["notify_bark_enabled"], "0")
+        saved = api._bark_updates({
+            "enabled": True, "device_key": "saved-device", "basic_username": "saved-user",
+            "basic_password": "saved-password",
+        })
+        repo.set_settings(saved)
+        for key in ("notify_bark_device_key", "notify_bark_basic_password"):
+            self.assertNotEqual(db.query_one("SELECT value FROM settings WHERE key=?", (key,))["value"], saved[key])
+        draft = api._config_from_draft({"bark": {"device_key": "", "basic_password": "", "basic_username": ""}})
+        self.assertEqual(draft["notify_bark_device_key"], "saved-device")
+        self.assertEqual(draft["notify_bark_basic_password"], "saved-password")
+        self.assertEqual(draft["notify_bark_basic_username"], "")
+        self.assertEqual(repo.get_settings()["notify_bark_basic_username"], "saved-user")
+        self.assertEqual(notify.enabled_channels(draft), ["bark"])
 
 
 class ErrorRedaction(unittest.TestCase):

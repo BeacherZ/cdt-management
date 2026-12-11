@@ -1,4 +1,4 @@
-"""通知渠道：Telegram / 邮件 / Webhook。
+"""通知渠道：Telegram / 邮件 / Webhook / Bark。
 
 文案由 shift 模块统一构造（HTML + 纯文本双版本），这里只负责把消息送出去。
 所有渠道失败只记日志，绝不阻塞换班主流程。
@@ -16,12 +16,14 @@ from email.header import Header
 from email.mime.text import MIMEText
 from email.utils import formataddr, formatdate
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 import requests
 
 from . import settings
 
 log = logging.getLogger("cdt-management.notify")
+BARK_DEFAULT_URL = "https://api.day.app"
 
 
 @dataclass
@@ -51,6 +53,8 @@ def enabled_channels(config: dict[str, str]) -> list[str]:
         channels.append("email")
     if config.get("notify_wh_enabled") == "1" and config.get("notify_wh_url"):
         channels.append("webhook")
+    if config.get("notify_bark_enabled") == "1" and config.get("notify_bark_device_key"):
+        channels.append("bark")
     return channels
 
 
@@ -64,6 +68,9 @@ _SECRET_KEYS = (
     "notify_mail_username",
     "notify_wh_url",
     "notify_wh_headers",
+    "notify_bark_device_key",
+    "notify_bark_basic_username",
+    "notify_bark_basic_password",
     "ddns_cf_token",
     "ddns_cf_key",
 )
@@ -136,6 +143,8 @@ def send(config: dict[str, str], channel: str, message: Message) -> None:
         _send_email(config, message)
     elif channel == "webhook":
         _send_webhook(config, message)
+    elif channel == "bark":
+        _send_bark(config, message)
     else:
         raise ValueError(f"未知通知渠道 {channel}")
 
@@ -328,3 +337,63 @@ def _send_webhook(config: dict[str, str], message: Message) -> None:
         )
     if response.status_code >= 300:
         raise RuntimeError(f"Webhook 返回 HTTP {response.status_code}")
+
+
+def _send_bark(config: dict[str, str], message: Message) -> None:
+    device_key = (config.get("notify_bark_device_key") or "").strip()
+    if not device_key:
+        raise ValueError("请填写 Bark 设备密钥")
+    address = (config.get("notify_bark_url") or BARK_DEFAULT_URL).strip()
+    try:
+        parsed = urlsplit(address)
+        valid_url = (
+            parsed.scheme in ("http", "https") and parsed.hostname
+            and parsed.username is None and not parsed.query and not parsed.fragment
+            and not any(char.isspace() for char in address)
+        )
+    except ValueError:
+        valid_url = False
+    if not valid_url:
+        raise ValueError("请填写 Bark 服务器的 HTTP(S) 地址，Basic 认证请使用单独的字段")
+    path = parsed.path.rstrip("/")
+    if not path.endswith("/push"):
+        path += "/push"
+    endpoint = urlunsplit((parsed.scheme, parsed.netloc, path, "", ""))
+
+    username = config.get("notify_bark_basic_username") or ""
+    password = config.get("notify_bark_basic_password") or ""
+    if username and not password:
+        raise ValueError("启用 Bark Basic 认证时请填写密码")
+
+    payload = {"device_key": device_key, "title": message.title, "body": message.text}
+    for field in ("group", "sound"):
+        if value := (config.get(f"notify_bark_{field}") or "").strip():
+            payload[field] = value
+    try:
+        response = requests.post(
+            endpoint, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json; charset=utf-8"},
+            auth=(username, password) if username else None,
+            timeout=settings.HTTP_TIMEOUT, allow_redirects=False,
+        )
+    except (requests.RequestException, UnicodeError) as exc:
+        raise RuntimeError(f"Bark 请求失败（{type(exc).__name__}）") from None
+    if not 200 <= response.status_code < 300:
+        detail = f"Bark 返回 HTTP {response.status_code}"
+        if response.status_code == 401:
+            detail += "，请核对 Basic 认证账号和密码"
+        elif response.status_code == 403:
+            if response.headers.get("CF-Mitigated", "").lower() == "challenge":
+                detail += "，Cloudflare 对此请求发起了安全验证"
+            else:
+                detail += "，请检查 Bark 或反向代理的访问规则"
+            ray = response.headers.get("CF-Ray", "")
+            if re.fullmatch(r"[0-9a-f]{16,32}(?:-[A-Z]{3})?", ray):
+                detail += f"（Cloudflare Ray ID {ray}）"
+        raise RuntimeError(detail)
+    try:
+        result = response.json()
+    except ValueError:
+        raise RuntimeError("Bark 返回了无法解析的响应") from None
+    if not isinstance(result, dict) or result.get("code") != 200:
+        raise RuntimeError("Bark 拒绝了推送请求")
