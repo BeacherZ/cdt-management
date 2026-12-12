@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { ArrowDown, ArrowUp, Divide, GripVertical, Plus, Repeat, Trash2, TriangleAlert } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { Divide, GripVertical, Plus, Repeat, Trash2, TriangleAlert } from 'lucide-react'
 import { api, post, SLOW_TIMEOUT_MS } from '../api'
 import type { Server, ShiftGroup } from '../types'
 import { Modal, Segmented, Switch } from './ui'
@@ -135,6 +135,8 @@ export default function GroupDialog({
   const [enabled, setEnabled] = useState(group?.enabled ?? true)
   const [failover, setFailover] = useState(group?.failover_enabled ?? true)
   const [cycle, setCycle] = useState<Cycle>(group?.cycle === 'month' ? 'month' : 'day')
+  // 一月一轮的换班时刻：每段最后一天到这个点才交接，默认 0 点（老行为）
+  const [switchTime, setSwitchTime] = useState(group?.switch_time || '00:00')
   const [rows, setRows] = useState<Row[]>(() => {
     if (group?.members?.length) {
       return group.members.map((member) => ({
@@ -155,6 +157,13 @@ export default function GroupDialog({
   const [recordOptions, setRecordOptions] = useState<string[]>([])
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  // 拖动排序：from 是拿起来那行，to 是高亮的目标行（松手才落位）
+  const [dragFrom, setDragFrom] = useState<number | null>(null)
+  const [dragTo, setDragTo] = useState<number | null>(null)
+  const dragRef = useRef<{ from: number; to: number } | null>(null)
+  // 只在这个容器里找行：均衡组弹窗（BalanceDialog）也用了 .member-row，
+  // 全局查会让两边的行混在一起，将来复用这段逻辑必错。
+  const editorRef = useRef<HTMLDivElement>(null)
   // 日期框正在敲数字时的临时值：不然「9→20」敲到「2」就被夹到 9，第二位数字进不来
   const [dayDraft, setDayDraft] = useState<{ index: number; field: 'start' | 'end'; text: string } | null>(
     null,
@@ -198,14 +207,89 @@ export default function GroupDialog({
     setRows((current) => current.map((row, i) => (i === index ? { ...row, ...patch } : row)))
   }
 
-  function move(index: number, direction: -1 | 1) {
+  function moveTo(from: number, to: number) {
     setRows((current) => {
+      if (from === to || from < 0 || to < 0 || from >= current.length || to >= current.length) {
+        return current
+      }
       const next = [...current]
-      const target = index + direction
-      if (target < 0 || target >= next.length) return current
-      ;[next[index], next[target]] = [next[target], next[index]]
+      const [moved] = next.splice(from, 1)
+      next.splice(to, 0, moved)
       return next
     })
+  }
+
+  /** 拖动排序：按住左侧手柄拖到目标行，松手落位。
+   *
+   *  用 pointer 事件而不是 HTML5 拖放：桌面鼠标和手机触摸都能用，
+   *  也不会和行内的输入框、下拉框抢事件（手柄上单独设了 touch-action: none）。
+   *  目标行按「鼠标落在上半还是下半」判定，拖动过程中只高亮，松手才真正交换，
+   *  避免边拖边重排把行晃来晃去。
+   *
+   *  指针捕获（setPointerCapture）必须设：手指按住手柄快速划到弹窗外再松开时，
+   *  没有捕获会收不到 pointerup，行就永远停在「虚化 + 高亮」的拖动态。
+   */
+  function beginDrag(event: React.PointerEvent, index: number) {
+    if (event.pointerType === 'mouse' && event.button !== 0) return
+    event.preventDefault()
+    const handle = event.currentTarget as HTMLElement
+    try {
+      handle.setPointerCapture(event.pointerId)
+    } catch {
+      // 老浏览器不支持捕获：下面 document 上的监听仍然能兜住大部分情况
+    }
+    dragRef.current = { from: index, to: index }
+    setDragFrom(index)
+    setDragTo(index)
+
+    const rowsInEditor = () => Array.from(editorRef.current?.querySelectorAll<HTMLElement>('.member-row') ?? [])
+
+    const onMove = (moveEvent: PointerEvent) => {
+      const state = dragRef.current
+      if (!state) return
+      // 成员多到一屏放不下时，拖到弹窗上下边缘要跟着滚，否则拖不过去
+      const scroller = editorRef.current?.closest<HTMLElement>('.modal-body')
+      if (scroller) {
+        const box = scroller.getBoundingClientRect()
+        const edge = Math.min(56, box.height / 4)
+        if (moveEvent.clientY < box.top + edge) scroller.scrollTop -= 14
+        else if (moveEvent.clientY > box.bottom - edge) scroller.scrollTop += 14
+      }
+      const elements = rowsInEditor()
+      if (!elements.length) return
+      let target = elements.length - 1
+      for (let i = 0; i < elements.length; i += 1) {
+        const rect = elements[i].getBoundingClientRect()
+        if (moveEvent.clientY < rect.top + rect.height / 2) {
+          target = i
+          break
+        }
+      }
+      if (target !== state.to) {
+        state.to = target
+        setDragTo(target)
+      }
+    }
+    const finish = () => {
+      document.removeEventListener('pointermove', onMove)
+      document.removeEventListener('pointerup', finish)
+      document.removeEventListener('pointercancel', finish)
+      handle.removeEventListener('lostpointercapture', finish)
+      try {
+        if (handle.hasPointerCapture(event.pointerId)) handle.releasePointerCapture(event.pointerId)
+      } catch {
+        // 捕获已经没了，忽略
+      }
+      const state = dragRef.current
+      dragRef.current = null
+      setDragFrom(null)
+      setDragTo(null)
+      if (state) moveTo(state.from, state.to)
+    }
+    document.addEventListener('pointermove', onMove)
+    document.addEventListener('pointerup', finish)
+    document.addEventListener('pointercancel', finish)
+    handle.addEventListener('lostpointercapture', finish)
   }
 
   function remove(index: number) {
@@ -425,6 +509,7 @@ export default function GroupDialog({
           enabled,
           failover_enabled: failover,
           cycle,
+          switch_time: cycle === 'month' ? switchTime || '00:00' : '00:00',
           ddns_record: record,
           members: rows.map((row, index) => ({
             server_id: row.server_id,
@@ -510,21 +595,48 @@ export default function GroupDialog({
         />
         <div className="hint">
           {cycle === 'month'
-            ? '周期 1 个月：组员按天轮换，每月 1 号 0 点从第 1 位开始，最后一位排到月末。'
+            ? '周期 1 个月：组员按天轮换，1 号由第 1 位开始，最后一位排到月末。'
             : '周期 1 天：组员在 24 小时内轮换，填了起止时刻就按固定时刻表走。'}
         </div>
       </div>
 
+      {cycle === 'month' && (
+        <div className="field">
+          <label htmlFor="gswitch">换班时刻</label>
+          <div className="member-times">
+            <input
+              id="gswitch"
+              className="input"
+              type="time"
+              value={switchTime}
+              onChange={(event) => setSwitchTime(event.target.value)}
+            />
+          </div>
+          <div className="hint">换班日到这个点交班，跨月也一样；推荐设为睡眠时间点，可无感切换。</div>
+        </div>
+      )}
+
       <div className="field">
         <label>
           {cycle === 'month'
-            ? '轮换顺序（每台当班几号到几号）'
-            : '轮换顺序（每台运行多少小时 / 班次时刻）'}
+            ? '轮换顺序（拖动排序 · 每台当班几号到几号）'
+            : '轮换顺序（拖动排序 · 每台运行多少小时 / 班次时刻）'}
         </label>
-        <div className="member-editor">
+        <div className="member-editor" ref={editorRef}>
           {rows.map((row, index) => (
-            <div className="member-row" key={`${row.server_id}-${index}`}>
-              <GripVertical size={14} style={{ color: 'var(--muted-soft)' }} />
+            <div
+              className={`member-row${dragFrom === index ? ' is-dragging' : ''}${
+                dragFrom !== null && dragTo === index && dragFrom !== index ? ' is-drop' : ''
+              }`}
+              key={row.server_id}
+            >
+              <span
+                className="member-grip"
+                title="按住拖动调整顺序"
+                onPointerDown={(event) => beginDrag(event, index)}
+              >
+                <GripVertical size={14} />
+              </span>
               <span className="member-order">{index + 1}</span>
               <button
                 type="button"
@@ -584,7 +696,7 @@ export default function GroupDialog({
                     readOnly={firstLive(index) || !row.enabled}
                     title={
                       firstLive(index)
-                        ? '每月从 1 号 0 点起算'
+                        ? '每月从 1 号起算'
                         : '起始日：改了等于让上一个成员提前收工'
                     }
                     onChange={(event) => typeDay(index, 'start', event.target.value)}
@@ -611,24 +723,6 @@ export default function GroupDialog({
                   <span>日</span>
                 </div>
               )}
-              <button
-                type="button"
-                className="btn ghost icon sm"
-                title="上移"
-                disabled={index === 0}
-                onClick={() => move(index, -1)}
-              >
-                <ArrowUp size={13} />
-              </button>
-              <button
-                type="button"
-                className="btn ghost icon sm"
-                title="下移"
-                disabled={index === rows.length - 1}
-                onClick={() => move(index, 1)}
-              >
-                <ArrowDown size={13} />
-              </button>
               <button
                 type="button"
                 className="btn ghost icon sm"
@@ -664,7 +758,7 @@ export default function GroupDialog({
         </div>
         <div className="hint">
           {cycle === 'month'
-            ? '从 1 号 0 点起按日期依次轮换，不看小时边界；最后一位自动排到月末，2 月只有 28/29 天时会自己缩短。交班时先给下一位开机，确认运行后才把上一位节省停机。'
+            ? '从 1 号起按日期依次轮换，不看小时边界；最后一位自动排到月末，2 月只有 28/29 天时会自己缩短。交班时先给下一位开机，确认运行后才把上一位节省停机。'
             : '填写「班次名称 + 起止时刻」后按固定时刻表每天自动换班；留空则按「小时数」顺序轮换。交接同样先开下一位、确认运行后才停上一位。'}
         </div>
       </div>

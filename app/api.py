@@ -731,6 +731,8 @@ def _group_payload(
         "enabled": bool(group.get("enabled")),
         "failover_enabled": bool(group.get("failover_enabled")),
         "cycle": str(group.get("cycle") or "day"),
+        # 一月一轮的换班时刻；一天一轮的组固定是 00:00（前端据此决定显不显示输入框）
+        "switch_time": str(group.get("switch_time") or "00:00"),
         # 绑定关系在 DNS 页维护，这里只是读出来显示（可能有多条，顿号连接）
         "ddns_record": "、".join((books or {}).get("groups", {}).get(int(group["id"]), [])),
         "anchor_at": group.get("anchor_at") or 0,

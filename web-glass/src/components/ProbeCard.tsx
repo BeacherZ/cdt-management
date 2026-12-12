@@ -248,7 +248,7 @@ export default function ProbeCard({
 
           {commands.install && (
             <div className="hint">
-              {'安装时会交互修正一次本月已用量（回车填入面板接口值）。重装系统后复制同一条重跑即可。'}
+              {'安装/重跑时会交互修正一次本月已用量（回车默认填入面板接口值）。'}
             </div>
           )}
 

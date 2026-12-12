@@ -1014,6 +1014,23 @@ def upsert_group(payload: dict[str, Any]) -> int:
         row = db.query_one("SELECT cycle FROM shift_groups WHERE id=?", (group_id,))
         cycle = str((row["cycle"] if row else "") or "day")
     month_cycle = cycle == "month"
+    # 一月一轮的换班时刻（组时区 HH:MM）：每段在那一天的这个点交接。
+    # 老组 / 没传时按 0 点存，等价于升级前「换班日 0 点交接」的行为。
+    if "switch_time" in payload:
+        raw_switch = str(payload.get("switch_time") or "").strip()
+    else:
+        row = db.query_one("SELECT switch_time FROM shift_groups WHERE id=?", (group_id,))
+        raw_switch = str((row["switch_time"] if row else "") or "")
+    switch_time = raw_switch or "00:00"
+    if month_cycle:
+        if not is_hhmm(switch_time):
+            raise ValueError(f"换班时刻「{switch_time}」格式应为 HH:MM")
+        # 统一存成两位（"3:00" 也是合法输入），库里只留一种写法
+        hour_text, minute_text = switch_time.split(":")
+        switch_time = f"{int(hour_text):02d}:{int(minute_text):02d}"
+    if not month_cycle:
+        # 一天一轮的换班点由时刻表或小时数决定，这个字段留着只会误导
+        switch_time = "00:00"
     # 域名绑定已经挪到 DNS 页，这里只管老字段：没传就保持原值，别被整表提交清空
     if "ddns_record" in payload:
         ddns_record = str(payload.get("ddns_record") or "").strip()
@@ -1108,13 +1125,11 @@ def upsert_group(payload: dict[str, Any]) -> int:
                 "FROM shift_members WHERE group_id=? ORDER BY position",
                 (group_id,),
             ).fetchall()
-            old_cycle = str(
-                (
-                    conn.execute("SELECT cycle FROM shift_groups WHERE id=?", (group_id,)).fetchone()
-                    or {"cycle": "day"}
-                )["cycle"]
-                or "day"
-            )
+            old_row = conn.execute(
+                "SELECT cycle, switch_time FROM shift_groups WHERE id=?", (group_id,)
+            ).fetchone() or {"cycle": "day", "switch_time": "00:00"}
+            old_cycle = str(old_row["cycle"] or "day")
+            old_switch = str(old_row["switch_time"] or "00:00")
             old_signature = [
                 (
                     row["server_id"],
@@ -1138,20 +1153,46 @@ def upsert_group(payload: dict[str, Any]) -> int:
                 for m in members
             ]
             conn.execute(
-                "UPDATE shift_groups SET name=?, enabled=?, failover_enabled=?, ddns_record=?, cycle=? "
-                "WHERE id=?",
-                (name, enabled, failover, ddns_record, cycle, group_id),
+                "UPDATE shift_groups SET name=?, enabled=?, failover_enabled=?, ddns_record=?, "
+                "cycle=?, switch_time=? WHERE id=?",
+                (name, enabled, failover, ddns_record, cycle, switch_time, group_id),
             )
-            if old_signature != new_signature or old_cycle != cycle:
+            # 成员构成、周期或换班时刻变了就重置轮换起点，避免时序错乱
+            if old_signature != new_signature or old_cycle != cycle or old_switch != switch_time:
                 conn.execute(
                     "UPDATE shift_groups SET anchor_at=? WHERE id=?", (int(time.time()), group_id)
                 )
+            if old_switch != switch_time:
+                # 换班时刻一变，一月一轮的班次起点（slot = 段首日 + 该时刻）就全变了：
+                # 旧 run 再也读不到，旧事件也会永远停在「进行中」（自动换班只开新事件，
+                # 不收尾同组的旧事件）。这里就地收尾 + 清掉旧 run，让下一轮从干净的
+                # 新班次重排一遍，用户看到的是一次「按新时刻重来」，而不是一堆死记录。
+                now = int(time.time())
+                for stale in conn.execute(
+                    "SELECT id FROM events WHERE group_id=? AND status='running'",
+                    (group_id,),
+                ).fetchall():
+                    conn.execute(
+                        "UPDATE events SET status='done', finished_at=?, "
+                        "detail='换班时刻已修改，本节中止' WHERE id=?",
+                        (now, int(stale["id"])),
+                    )
+                conn.execute("DELETE FROM shift_runs WHERE group_id=?", (group_id,))
             conn.execute("DELETE FROM shift_members WHERE group_id=?", (group_id,))
         else:
             cur = conn.execute(
                 "INSERT INTO shift_groups(name, enabled, failover_enabled, ddns_record, cycle, "
-                "anchor_at, created_at) VALUES(?,?,?,?,?,?,?)",
-                (name, enabled, failover, ddns_record, cycle, int(time.time()), int(time.time())),
+                "switch_time, anchor_at, created_at) VALUES(?,?,?,?,?,?,?,?)",
+                (
+                    name,
+                    enabled,
+                    failover,
+                    ddns_record,
+                    cycle,
+                    switch_time,
+                    int(time.time()),
+                    int(time.time()),
+                ),
             )
             group_id = int(cur.lastrowid or 0)
 

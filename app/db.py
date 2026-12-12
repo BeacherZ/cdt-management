@@ -85,7 +85,10 @@ CREATE TABLE IF NOT EXISTS shift_groups (
     anchor_at         INTEGER NOT NULL DEFAULT 0,
     created_at        INTEGER NOT NULL DEFAULT 0,
     -- 排班周期：day = 一天一轮（按小时 / 固定时刻表），month = 一月一轮（按天）
-    cycle             TEXT    NOT NULL DEFAULT 'day'
+    cycle             TEXT    NOT NULL DEFAULT 'day',
+    -- 一月一轮的换班时刻（本地时区 HH:MM）：每段在结束那天到这个点才交接。
+    -- 默认 00:00，等价于老行为「换班日 0 点交接」。
+    switch_time       TEXT    NOT NULL DEFAULT '00:00'
 );
 
 -- 组成员：按 position 顺序轮换。老字段 hours 仍保留（兼容老组），
@@ -400,6 +403,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
         },
         "shift_groups": {
             "cycle": "TEXT NOT NULL DEFAULT 'day'",
+            "switch_time": "TEXT NOT NULL DEFAULT '00:00'",
         },
         "events": {
             "status": "TEXT NOT NULL DEFAULT 'done'",

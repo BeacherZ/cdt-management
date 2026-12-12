@@ -283,9 +283,9 @@ def _month_layout(
 ) -> list[tuple[dict[str, Any], int, int]]:
     """当月排班表：[(成员, 起始日, 结束日)]，日号从 1 开始、含首尾。
 
-    前面的人各上自己填的天数，最后一位一直排到月末 —— 28/29/30/31 天的月份
-    因此能自动伸缩，不用每月改配置。前面的人把整月排完了，后面的人这段就是
-    空的（不返回），历史数据填了超额天数时才可能出现。
+    日号只管「哪几天」，具体几点交接由 `switch_time` 决定（见 `_schedule_now`）：
+    每段实际覆盖 D 日 switch_time → D+n 日 switch_time。前面的人各上自己填的天数，
+    最后一位一直排到月末 —— 28/29/30/31 天的月份因此能自动伸缩，不用每月改配置。
     """
     members = active_members(group)
     days_in_month = calendar.monthrange(year, month)[1]
@@ -305,25 +305,31 @@ def _month_layout(
 
 
 def _duty_at_month(group: dict[str, Any], now_ts: float) -> tuple[dict[str, Any], int] | None:
-    """一月一轮：按天排，从当月 1 号 0 点起依次铺开，不看小时边界。
+    """一月一轮：按天排，从当月 1 号的换班时刻起依次铺开。
 
-    slot 起点用「某人这段的第一天 0 点」，跨月自然产生新 slot，run 表不用改。
+    slot 起点是「某人这段第一天的换班时刻」，跨月自然产生新 slot，run 表不用改。
+    切点之前的那几个小时仍算上一位：03:00 交班时，1 号 00:00–02:59 还是上月最后一位。
     """
     members = active_members(group)
     if not members:
         return None
-    now = dt.datetime.fromtimestamp(now_ts, _timezone(_group_timezone(group)))
+    now = _schedule_now(group, now_ts)
     layout = _month_layout(group, now.year, now.month)
-    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    switch = dt.timedelta(minutes=_switch_minutes(group))
+
+    def start_of(day: int) -> int:
+        base = now.replace(day=day, hour=0, minute=0, second=0, microsecond=0)
+        return int((base + switch).timestamp())
+
     for member, start_day, end_day in layout:
         if start_day <= now.day <= end_day:
-            return member, int((month_start + dt.timedelta(days=start_day - 1)).timestamp())
+            return member, start_of(start_day)
     # 排班表没盖住今天（前面的人把整月排完、最后一位没位置）：让第一位兜底，
     # 至少保证有一台在跑，不要出现「谁都不当班」
     if not layout:
         return None
     member, start_day, _ = layout[0]
-    return member, int((month_start + dt.timedelta(days=start_day - 1)).timestamp())
+    return member, start_of(start_day)
 
 
 def duty_at(group: dict[str, Any], now_ts: float) -> tuple[dict[str, Any], int] | None:
@@ -430,25 +436,51 @@ def _ddns_state_of(group_id: int, duty_id: int) -> str:
     return dns.combine_status(statuses)
 
 
+def _switch_minutes(group: dict[str, Any]) -> int:
+    """一月一轮的换班时刻（组时区下的分钟数），默认 0 点。
+
+    只对月模式有意义；库里存空串 / 脏值时按 0 点算，宁可退化成老行为，
+    也不要因为一个字段把整组排班算崩。
+    """
+    minutes = _hhmm_to_minutes(group.get("switch_time"))
+    return minutes if 0 <= minutes < 1440 else 0
+
+
+def _schedule_now(group: dict[str, Any], now_ts: float) -> dt.datetime:
+    """排班钟：真实时间往回拨一个换班时刻，切点正好落在它的 0 点。
+
+    一月一轮的一段是「D 日 switch_time → D+n 日 switch_time」。把整条时间轴
+    平移 switch_minutes 之后，日号判断、月末天数、跨月全部照旧按自然月算：
+    12-01 00:30 在 03:00 交班的组里，排班钟还是 11-30 21:30，仍属 11 月最后一段；
+    那份排班表用的也是 11 月的天数（30 天），不会误用 12 月的 31 天。
+    """
+    tz = _timezone(_group_timezone(group))
+    local = dt.datetime.fromtimestamp(now_ts, tz)
+    return local - dt.timedelta(minutes=_switch_minutes(group))
+
+
 def _day_key(group: dict[str, Any], now_ts: float) -> str:
-    """组时区下的自然日（YYYY-MM-DD）。"""
-    return dt.datetime.fromtimestamp(
-        now_ts, _timezone(_group_timezone(group))
-    ).strftime("%Y-%m-%d")
+    """排班日（YYYY-MM-DD）：以换班时刻为一天的起点，不是自然日 0 点。
+
+    代班复位、代班记录、通知去重都用它。若用自然日，填了 03:00 交班的组会在
+    0 点就复位代班、3 点才换班，中间三小时里排班表和实际当班对不上。
+    """
+    return _schedule_now(group, now_ts).strftime("%Y-%m-%d")
 
 
 def _reset_month_day_failover(
     group: dict[str, Any], group_id: int, now_ts: float
 ) -> dict[str, Any] | None:
-    """一月一轮：隔天 0 点把「起不来代班」清掉，重新请排班表上的当班上线。
+    """一月一轮：每个换班日把「起不来代班」清掉，重新请排班表上的当班上线。
 
     为什么只对一月一轮做：一天一轮（含 0–24 点时刻表）一段只有几小时，代班顶满
     一段也就几个小时，下一个换班点自然复位；一月一轮一段是几天甚至整月，一次代班
     就把这几天的机器费全压到顶班那台上 —— 用户排班的目的是「每台都摊一点、谁都
     不超月费上限」，顶班吃掉整段等于这个目的作废。
 
-    复位时机是**组时区的自然日 0 点**，不是「转移后满 24 小时」：后者会跟着第一次
-    转移的时刻往后漂，越滚越偏离排班的日界。
+    复位时机是**组配置的换班时刻**（默认 0 点，可配成 03:00 这类），不是「转移后
+    满 24 小时」：后者会跟着第一次转移的时刻往后漂，越滚越偏离排班的日界。也不按
+    自然日 0 点算 —— 03:00 交班的组会在 0 点就复位、3 点才换人，中间对不上。
 
     只清 stall（起不来）。traffic（当班流量超限）不清：原当班已经烧到阈值，
     整段都不该再让它跑，代班必须顶满这一段。
@@ -475,7 +507,7 @@ def _reset_month_day_failover(
         # 免得升级那一瞬间把正在代班、跑得好好的机器换下来。
         return repo.upsert_run(group_id, slot_key, duty_day=today)
 
-    # 跨日了：把代班状态和黑白名单一起清掉，本轮从「排班表当班」重新走一遍。
+    # 换班日了：把代班状态和黑白名单一起清掉，本轮从「排班表当班」重新走一遍。
     # 不当代班、原当班恢复不了，180 秒后会按今天的流量重新挑一台顶 —— 每天重挑，
     # 三台以上的组会自然轮换，不会认死同一台。
     #
@@ -484,8 +516,8 @@ def _reset_month_day_failover(
     old_event_id = int(run.get("event_id") or 0)
     old_event = repo.get_event(old_event_id) if old_event_id else None
     if old_event and str(old_event.get("status")) == "running":
-        repo.add_event_progress(old_event_id, "跨日复位，本节重新尝试原当班")
-        repo.finish_event(old_event_id, "done", "跨日复位，本节重新尝试原当班")
+        repo.add_event_progress(old_event_id, "换班日复位，本节重新尝试原当班")
+        repo.finish_event(old_event_id, "done", "换班日复位，本节重新尝试原当班")
     for prefix in (
         f"duty_stall:{group_id}:{slot_key}",
         f"duty_tries:{group_id}:{slot_key}",
@@ -537,19 +569,24 @@ def next_switch_at(group: dict[str, Any], now_ts: float) -> float | None:
 
 
 def _next_switch_month(group: dict[str, Any], now_ts: float) -> float:
-    """一月一轮：下一班开始 = 当前这段的最后一天结束（次日 0 点）。"""
-    tz_name = _group_timezone(group)
-    now = dt.datetime.fromtimestamp(now_ts, _timezone(tz_name))
+    """一月一轮：下一班开始 = 当前这段最后一天的换班时刻（次日的同一时刻）。
+
+    月末那天加一天自然落到下月 1 号，所以 28/29/30/31 天的月份都不用特判；
+    比如 2 月 28 天、段排到 28 号、交班时刻 03:00 → 下次换班是 3-01 03:00。
+    """
+    now = _schedule_now(group, now_ts)
     layout = _month_layout(group, now.year, now.month)
-    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    switch = dt.timedelta(minutes=_switch_minutes(group))
+
+    def after(day: int) -> float:
+        base = now.replace(day=day, hour=0, minute=0, second=0, microsecond=0)
+        return float(int((base + dt.timedelta(days=1) + switch).timestamp()))
+
     for _member, start_day, end_day in layout:
         if start_day <= now.day <= end_day:
-            # end_day 是月末时，加一天正好落到下月 1 号 0 点
-            return int((month_start + dt.timedelta(days=end_day)).timestamp())
-    # 兜底：下个月 1 号 0 点
-    return int(
-        (month_start + dt.timedelta(days=calendar.monthrange(now.year, now.month)[1])).timestamp()
-    )
+            return after(end_day)
+    # 兜底：本月最后一天之后的那次交接
+    return after(calendar.monthrange(now.year, now.month)[1])
 
 
 def _next_switch_timetable(group: dict[str, Any], now_ts: float) -> float:
@@ -1274,7 +1311,7 @@ class Engine:
         # 时刻表模式需要知道时区
         group["_timezone"] = config.get("timezone") or "Asia/Shanghai"
 
-        # 一月一轮：隔天 0 点先把「起不来代班」复位，再算当班。
+        # 一月一轮：每个换班日（到组里配的换班时刻）先把「起不来代班」复位，再算当班。
         # 顺序不能反 —— actual_duty 会读 run.failover 覆盖当班，先算就还是代班那台。
         _reset_month_day_failover(group, group_id, now_ts)
 
@@ -1602,7 +1639,7 @@ class Engine:
                     repo.clear_flag(tries_flag)
                     # 当班换人等于开了一段新的换班过程：阶段回到切换中、计时与
                     # 10 分钟超时都从新当班重新算，但事件还是同一条（继续往下记）。
-                    # 一月一轮额外记下「今天是哪一天代班的」，隔天 0 点靠它判断
+                    # 一月一轮额外记下「这个排班日是谁代班的」，下个换班日靠它判断
                     # 该不该把班交回排班表；一天一轮段本来就短，用不到这个字段。
                     day_fields = (
                         {"duty_day": _day_key(group, now_ts)}
@@ -3377,9 +3414,10 @@ def _shift_span(
     member = _member_of(group, int(duty.get("id") or 0))
     slot_name = member.get("slot_name") or ""
     if is_month_cycle(group):
-        # 按月轮换没有小时边界，只报本段覆盖哪几天
+        # 按月轮换只报本段覆盖哪几天。用排班钟而不是自然日：03:00 交班的组，
+        # 1 号 00:30 还是上月最后一位在跑，写成「12 月 1–15 日」就自相矛盾了。
         stamp = int(now_ts if now_ts is not None else time.time())
-        now = dt.datetime.fromtimestamp(stamp, _timezone(_group_timezone(group)))
+        now = _schedule_now(group, stamp)
         for item, start_day, end_day in _month_layout(group, now.year, now.month):
             if start_day <= now.day <= end_day:
                 # 段的名字属于「这一段」，不是当班那个人
@@ -3408,7 +3446,8 @@ def member_span_label(group: dict[str, Any], member: dict[str, Any], now_ts: flo
     免得前端各算一套，跟引擎排出来的段对不上。
     """
     if is_month_cycle(group):
-        now = dt.datetime.fromtimestamp(now_ts, _timezone(_group_timezone(group)))
+        # 同样用排班钟：跨月那几小时里，界面显示的段要和真正当班的那台对得上
+        now = _schedule_now(group, now_ts)
         target = int(member.get("server_id") or 0)
         for item, start_day, end_day in _month_layout(group, now.year, now.month):
             if int(item.get("server_id") or 0) == target:

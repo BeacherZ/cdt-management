@@ -4296,6 +4296,34 @@ input[type='number']::-webkit-inner-spin-button {
   min-width: 128px;
 }
 
+/* 拖动排序手柄：整块都是热区（32px 高，和输入框齐平），按住左键/手指即可拖行。
+   touch-action:none 让手机上的拖动不被页面滚动抢走。 */
+.member-grip {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 14px;
+  height: 32px;
+  cursor: grab;
+  touch-action: none;
+  color: var(--muted-soft);
+}
+
+.member-grip:active {
+  cursor: grabbing;
+}
+
+/* 拖动中：拿起来那行虚化，目标行描一圈强调色，松手再落位 */
+.member-row.is-dragging {
+  opacity: 0.5;
+  border-style: dashed;
+}
+
+.member-row.is-drop {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent) inset;
+}
+
 .member-order {
   width: 22px;
   height: 22px;
@@ -4327,8 +4355,12 @@ input[type='number']::-webkit-inner-spin-button {
   flex: 0 0 auto;
 }
 
+/* 原生 time 控件在 68px 里会把「小时」裁掉、只剩中间一截（显示成「:00」）。
+   96px + 收窄内边距才放得下「HH:MM」和时钟图标；排序改成拖动后行内少了两个
+   箭头按钮，这个宽度塞得进一行。 */
 .member-times .input {
-  width: 68px;
+  width: 96px;
+  padding: 0 6px;
 }
 
 .member-time-sep {
