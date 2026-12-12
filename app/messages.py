@@ -344,14 +344,21 @@ def eip_replace(
     ip: str = "",
     ddns: str = "",
     bandwidth: str = "",
-    old_state: str = "",
+    peer_label: str = "",
+    peer_ip: str = "",
+    peer_state: str = "",
     reason: str = "",
     warning: str = "",
 ) -> notify.Message:
     """IP 更换 / 回退 / 释放报告。版式跟换班、均衡通知一致：
     标题 `CDT {事件}报告（实例：别名）`，正文一行一个 `┃ 图标 字段：值`，末尾分隔线。
 
-    以前只有「标题 + 别名 + 一句 detail」，混在别的通知里像另一套系统发的。
+    三类动作共用一套字段：`🌐 IP` 永远是**当前生效的那张**，`peer` 行永远是
+    **另一张的下场**——更换时是旧 IP（已释放 / 已保留可回退），回退时是那张被释放的
+    新 IP，释放旧 IP 时是旧 IP。这样四种情形都是「一个 IP + 一个去向」，行数固定，
+    不会再出现回退报告比更换报告少一行的情况。
+
+    图标不再复用 📦（那是实例的图标）：保留用 🔙，释放用 🗑。
     对外一律说「IP」—— 用户只关心公网地址变了没有。
     """
     icon = "✅" if success else "⚠️"
@@ -374,8 +381,11 @@ def eip_replace(
         lines.append(f"┃ ☁️ DDNS：{ddns}")
     if bandwidth:
         lines.append(f"┃ 📶 带宽：{bandwidth}")
-    if old_state:
-        lines.append(f"┃ 📦 旧 IP：{old_state}")
+    if peer_label and (peer_ip or peer_state):
+        # 保留的用回退箭头，释放掉的用垃圾桶：一眼能看出那张 IP 还在不在
+        peer_icon = "🔙" if "保留" in peer_state else "🗑"
+        detail = f"{peer_ip} {peer_state}".strip() if peer_ip else peer_state
+        lines.append(f"┃ {peer_icon} {peer_label}：{detail}")
     if warning:
         lines.append(f"┃ ⚠️ 注意：{warning}")
     lines.append(SEP)

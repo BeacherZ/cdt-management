@@ -20,7 +20,8 @@ type Props = {
 }
 
 /** 四步：准备 → 核对配置 → 换完怎么处理 → 确认执行 */
-const STEPS = ['准备', '核对配置', '换完怎么处理', '确认执行']
+// 步骤名统一成动词短语：核对 … → 确认执行，跟回退 / 释放弹窗同一套语义
+const STEPS = ['核对 IP', '核对配置', '旧 IP 处理', '确认执行']
 
 function newRequestId(): string {
   const cryptoObj = window.crypto

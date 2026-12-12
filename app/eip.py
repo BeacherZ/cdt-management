@@ -250,11 +250,21 @@ def _step(job: dict[str, Any], detail: str) -> None:
 
 
 def _summary(data: dict[str, Any]) -> str:
+    """事件概览的方向：跟通知首行一致，更换是「旧 → 新」，回退是「新 → 旧」。
+
+    以前一律写「旧 → 新」，回退事件在列表里看着像又换了一次 IP。
+    """
     if data.get("summary"):
         return str(data["summary"])
-    if data.get("new_ip"):
-        return f"{data['old_ip']} → {data['new_ip']}"
-    return str(data.get("old_ip") or "")
+    old, new = str(data.get("old_ip") or ""), str(data.get("new_ip") or "")
+    action = str(data.get("action") or "")
+    if action == "rollback":
+        return f"{new} → {old}" if new and old else (old or new)
+    if action == "release":
+        return f"已释放旧 IP {old}" if old else ""
+    if new:
+        return f"{old} → {new}"
+    return old
 
 
 def _warnings(data: dict[str, Any]) -> str:
@@ -303,6 +313,26 @@ def _bandwidth_text(data: dict[str, Any]) -> str:
     return f"EIP 独立带宽 {bandwidth} Mbps" if bandwidth else ""
 
 
+def _peer(data: dict[str, Any], success: bool) -> tuple[str, str, str]:
+    """通知里「另一张 IP 的下场」，返回 (标签, 地址, 状态)。
+
+    三类动作都是「一张生效的 IP + 一张另一张的去向」：
+    更换 → 旧 IP（已释放 / 已保留可回退）；回退 → 被释放的新 IP；释放旧 IP → 旧 IP。
+    失败通知不写这一行：这时旧 IP 有没有绑回来、新 IP 有没有清干净都还没定论。
+    """
+    if not success:
+        return "", "", ""
+    action = str(data.get("action") or "")
+    old_ip = str(data.get("old_ip") or "")
+    new_ip = str(data.get("new_ip") or "")
+    released = str(data.get("released") or "")
+    if action == "rollback":
+        return "新 IP", new_ip, "已释放" if released == str(data.get("new_id") or "") else "释放未确认"
+    if data.get("old_kept"):
+        return "旧 IP", old_ip, "已保留（可回退）"
+    return "旧 IP", old_ip, "已释放" if released == str(data.get("old_id") or "") else "释放未确认"
+
+
 def _notify(
     job: dict[str, Any], title: str, detail: str, config: dict[str, str], *, success: bool = True,
 ) -> None:
@@ -320,6 +350,7 @@ def _notify(
     else:
         from_ip, to_ip = str(data.get("old_ip") or ""), str(data.get("new_ip") or "")
         shown_ip = str(data.get("new_ip") or "")
+    peer_label, peer_ip, peer_state = _peer(data, success)
     note = messages.eip_replace(
         title,
         str(data.get("label") or ""),
@@ -331,10 +362,9 @@ def _notify(
         ip=shown_ip if success else "",
         ddns=_ddns_text(data),
         bandwidth=_bandwidth_text(data),
-        # 只有普通更换要交代旧 IP 的下场；回退 / 释放的标题已经说明了
-        old_state=(
-            "已保留（可回退）" if data.get("old_kept") else "已释放"
-        ) if not action else "",
+        peer_label=peer_label,
+        peer_ip=peer_ip,
+        peer_state=peer_state,
         reason=str(data.get("reason") or detail) if not success else "",
         warning=_warnings(data),
     )
@@ -343,11 +373,17 @@ def _notify(
 
 def _finish(job: dict[str, Any], config: dict[str, str], *, success: bool, stage: str = "finished") -> None:
     data = job["data"]
+    # 事件可能已经被别处收尾（重启后补跑、重试与正常流程撞上）：那时只把任务落库，
+    # 不再改标题、不再推送。否则同一件事会收到两条报告，后到的那条还带着旧结论。
+    if (repo.get_event(job["event_id"]) or {}).get("status") != "running":
+        _save(job, stage)
+        return
     title = _event_title(job, success)
     warning = _warnings(data)
     # DDNS 结果同时进事件概览：光写在进度里，事件列表那行看不出解析到底改没改
+    ddns = _ddns_text(data)
     detail = " / ".join(
-        filter(None, (_summary(data), data.get("reason"), _ddns_text(data), warning))
+        filter(None, (_summary(data), data.get("reason"), f"DDNS {ddns}" if ddns else "", warning))
     )
     conn = db.connect()
     conn.execute("BEGIN IMMEDIATE")
@@ -912,7 +948,9 @@ def _leave_package(job: dict[str, Any], account: dict, allocation_id: str, label
             current_package, allocation_id,
         ) is None
 
-    operation = "old" if job["stage"] == "cleanup_old" else "new"
+    # 幂等键按「对象」取，不按阶段取：回退 / 释放也复用这个函数，
+    # 早先用 stage 判断会把「释放旧 IP」写成 -leave-new-package。
+    operation = "old" if "旧" in label else "new"
     _step(job, f"正在将{label}移出共享带宽包 {package_id}")
     _write_and_wait(
         job, lambda: aliyun.remove_bandwidth_package_ip(
@@ -1012,11 +1050,15 @@ def _cleanup(job: dict[str, Any], account: dict, config: dict[str, str]) -> None
         if event.get("status") == "running":
             _finish(job, config, success=success, stage=job["stage"])
         return
-    _save(job, warning="")
+    _save(job, warning="", released=allocation_id)
     if event.get("status") == "running":
         _finish(job, config, success=success)
     else:
-        detail = " / ".join(filter(None, (_summary(data), data.get("reason"), _warnings(data), f"{label}已自动释放")))
+        ddns = _ddns_text(data)
+        detail = " / ".join(filter(None, (
+            _summary(data), data.get("reason"), f"DDNS {ddns}" if ddns else "",
+            _warnings(data), f"{label}已自动释放",
+        )))
         level = "warning" if _warnings(data) else "info" if success else "error"
         repo.update_event(job["event_id"], level=level, detail=detail)
         _save(job, "finished")
@@ -1133,7 +1175,7 @@ def _rollback_kept(job: dict[str, Any], account: dict, config: dict[str, str]) -
             _save(job, dns_warning=warning)
     if outcomes:
         _save(job, dns_outcomes=outcomes)
-    _save(job, "rollback_cleanup", summary=f"已回退旧 IP {old_ip}", title="已回退旧 IP", warning="")
+    _save(job, "rollback_cleanup", summary=f"{new_ip} → {old_ip}", warning="")
     _step(job, "正在收尾：释放本次换上的新 IP")
 
 
@@ -1152,7 +1194,7 @@ def _rollback_cleanup(job: dict[str, Any], account: dict, config: dict[str, str]
             if (repo.get_event(job["event_id"]) or {}).get("status") == "running":
                 _finish(job, config, success=True, stage=job["stage"])
             return
-    _save(job, warning="", old_kept=False)
+    _save(job, warning="", old_kept=False, released=new_id)
     if (repo.get_event(job["event_id"]) or {}).get("status") == "running":
         _finish(job, config, success=True)
     else:
@@ -1172,7 +1214,7 @@ def _release_kept(job: dict[str, Any], account: dict, config: dict[str, str]) ->
         _leave_package(job, account, old_id, "旧 IP")
         _step(job, f"正在释放旧 IP（{old_id}）")
         _release(account, old_id)
-    _save(job, warning="", old_kept=False, summary=f"已释放旧 IP {old_ip}", title="旧 IP 已释放")
+    _save(job, warning="", old_kept=False, released=old_id, summary=f"已释放旧 IP {old_ip}", title="旧 IP 已释放")
     if (repo.get_event(job["event_id"]) or {}).get("status") == "running":
         _finish(job, config, success=True)
     else:

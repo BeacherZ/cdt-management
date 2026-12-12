@@ -12,7 +12,8 @@ type Props = {
   onDone: (message: string) => void
 }
 
-const STEPS = ['核对', '确认', '执行']
+// 跟更换弹窗同一套语义：以「核对」开头、以「执行」结尾
+const STEPS = ['核对影响', '确认', '执行']
 
 const COPY = {
   rollback: {
@@ -54,7 +55,7 @@ export default function EipActionDialog({ server, action, onClose, onDone }: Pro
 
   const oldIp = server.eip?.old_ip || ''
   const newIp = server.eip?.new_ip || ''
-  // 回退是「当前 IP → 旧 IP」；释放只是把旧 IP 从账号里删掉，当前 IP 不动
+  // 回退是「新 IP → 旧 IP」；释放只是把旧 IP 从账号里删掉，在用的新 IP 不动
   const fromIp = action === 'rollback' ? newIp : ''
   const toIp = action === 'rollback' ? oldIp : ''
 
@@ -253,7 +254,7 @@ export default function EipActionDialog({ server, action, onClose, onDone }: Pro
               {action === 'rollback' ? (
                 <>
                   <div className="eip-kv-row">
-                    <span className="eip-kv-key">1. 解绑当前 IP</span>
+                    <span className="eip-kv-key">1. 解绑新 IP</span>
                     <span className="eip-kv-value">{fromIp || '—'}</span>
                   </div>
                   <div className="eip-kv-row">
@@ -265,7 +266,7 @@ export default function EipActionDialog({ server, action, onClose, onDone }: Pro
                     <span className="eip-kv-value">按原记录恢复</span>
                   </div>
                   <div className="eip-kv-row">
-                    <span className="eip-kv-key">4. 释放当前 IP</span>
+                    <span className="eip-kv-key">4. 释放新 IP</span>
                     <span className="eip-kv-value">{fromIp || '—'}</span>
                   </div>
                 </>
@@ -292,7 +293,7 @@ export default function EipActionDialog({ server, action, onClose, onDone }: Pro
             {action === 'rollback' ? (
               <>
                 <div className="eip-kv-row">
-                  <span className="eip-kv-key">当前 IP</span>
+                  <span className="eip-kv-key">新 IP</span>
                   <span className="eip-kv-value">{fromIp || '—'}</span>
                 </div>
                 <div className="eip-kv-row">
@@ -304,7 +305,7 @@ export default function EipActionDialog({ server, action, onClose, onDone }: Pro
                   <span className="eip-kv-value">按原记录改回</span>
                 </div>
                 <div className="eip-kv-row">
-                  <span className="eip-kv-key">当前 IP</span>
+                  <span className="eip-kv-key">新 IP</span>
                   <span className="eip-kv-value">回退后释放</span>
                 </div>
               </>
@@ -315,7 +316,7 @@ export default function EipActionDialog({ server, action, onClose, onDone }: Pro
                   <span className="eip-kv-value">{oldIp || '—'}</span>
                 </div>
                 <div className="eip-kv-row">
-                  <span className="eip-kv-key">当前在用</span>
+                  <span className="eip-kv-key">新 IP</span>
                   <span className="eip-kv-value">{newIp || '—'}</span>
                 </div>
                 <div className="eip-kv-row">
@@ -332,8 +333,8 @@ export default function EipActionDialog({ server, action, onClose, onDone }: Pro
           <div className="auth-error" style={{ background: 'transparent', border: 'none', padding: 0 }}>
             <TriangleAlert size={14} />
             {action === 'rollback'
-              ? `会先把 ${fromIp || '当前 IP'} 解绑，再把 ${toIp || '旧 IP'} 绑回去并改回解析，整个过程有几十秒解析空窗。当前 IP 随后释放，不能再找回。`
-              : `${oldIp || '旧 IP'} 释放后无法找回，也不能再回退旧 IP。当前在用的 ${newIp || '新 IP'} 不受影响。`}
+              ? `会先把新 IP ${fromIp || ''} 解绑，再把旧 IP ${toIp || ''} 绑回去并改回解析，整个过程有几十秒解析空窗。新 IP 随后释放，不能再找回。`
+              : `${oldIp || '旧 IP'} 释放后无法找回，也不能再回退旧 IP。在用的新 IP ${newIp || ''} 不受影响。`}
           </div>
         </>
       )}

@@ -74,8 +74,8 @@ type NavEntry = {
   label: string
   hint: string
   icon: typeof Gauge
-  /** 归属色：看数据的三项统一均衡蓝，托管方式三项各走保活紫 / 换班绿 / 均衡蓝 */
-  tone?: 'data' | 'shift' | 'keepalive' | 'balance'
+  /** 归属色只在需要区分的两项上覆盖（保活紫 / 均衡蓝），其余统一品牌绿 */
+  tone?: 'keepalive' | 'balance'
 }
 
 /**
@@ -92,14 +92,14 @@ type NavEntry = {
  * 判断不出它是按时段轮换几台机器；一句 11px 的说明比排得再整齐都管用。
  */
 const NAV_PAGES: NavEntry[] = [
-  { key: 'dashboard', label: '运行概览', hint: '运行状态与事件', icon: Gauge, tone: 'data' },
-  { key: 'servers', label: '实例管理', hint: '全部实例与流量', icon: ServerIcon, tone: 'data' },
-  { key: 'dns', label: 'DNS解析', hint: '解析记录与绑定', icon: Globe2, tone: 'data' },
+  { key: 'dashboard', label: '运行概览', hint: '运行状态与事件', icon: Gauge },
+  { key: 'servers', label: '实例管理', hint: '全部实例与流量', icon: ServerIcon },
+  { key: 'dns', label: 'DNS解析', hint: '解析记录与绑定', icon: Globe2 },
 ]
 
 const NAV_MODES: NavEntry[] = [
   { key: 'keepalive', label: '单机保活', hint: '一台常驻在线', icon: HeartPulse, tone: 'keepalive' },
-  { key: 'shift', label: '联合换班', hint: '多台按时段轮换', icon: Repeat, tone: 'shift' },
+  { key: 'shift', label: '联合换班', hint: '多台按时段轮换', icon: Repeat },
   { key: 'balance', label: '流量均衡', hint: '多台按月摊流量', icon: Scale, tone: 'balance' },
 ]
 
@@ -264,13 +264,9 @@ export default function App() {
     if (overview) syncClock(overview)
   }, [overview])
 
-  // 外观：主题是后端存的设置，不是浏览器偏好。首屏已经由后端把真实主题注入
-  // index.html（见 main.py 的 __BOOT_THEME__），loading 阶段不能再 applyTheme ——
-  // 否则已登录用户刷新时会先被这里强制成 light，等 settings 回来再切回去，
-  // 首屏那一下就闪两次。loading 时保留首屏注入值，等 ready 用后端设置对齐；
-  // 只有明确落到登录 / 引导页才固定浅色。
+  // 外观：主题是后端存的设置，不是浏览器偏好。登录页 / 引导页固定浅色，
+  // 登录进来拿到 settings 之后才切到用户选的那一档。
   useEffect(() => {
-    if (phase === 'loading') return
     const mode = phase === 'ready' ? settings?.theme : 'light'
     applyTheme(mode)
     // 只有「跟随系统」才订阅系统深浅变化；选死浅色 / 深色时系统怎么变都不动
@@ -469,13 +465,16 @@ export default function App() {
     setEipDialog({ server })
   }
 
-  /** 回退旧 IP：把旧 IP 绑回去、当前 IP 释放掉（只对「保留旧 IP」的换法有效） */
+  /** 回退旧 IP：把旧 IP 绑回去、新 IP 释放掉（只对「保留旧 IP」的换法有效） */
   function rollbackEip(server: Server) {
+    // 三个 IP 弹窗互斥：先收起可能还开着的提示框，避免两层叠在一起
+    setConfirmBox(null)
     setEipAction({ server, action: 'rollback' })
   }
 
   /** 释放保留着的旧 IP，结束这次更换 */
   function releaseOldEip(server: Server) {
+    setConfirmBox(null)
     setEipAction({ server, action: 'release' })
   }
 
@@ -992,15 +991,10 @@ export default function App() {
             alignItems: 'center',
             gap: 10,
             fontSize: 12,
-            color: 'var(--muted)',
+            color: 'var(--muted-soft)',
           }}
         >
-          <button
-            className="btn ghost sm"
-            style={{ color: 'var(--ink)' }}
-            onClick={reconcile}
-            disabled={reconciling}
-          >
+          <button className="btn ghost sm" onClick={reconcile} disabled={reconciling}>
             {reconciling ? <LoaderCircle size={12} className="spin" /> : <RefreshCw size={12} />} 立即同步
           </button>
           {stale && (

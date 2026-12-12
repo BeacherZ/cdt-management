@@ -831,7 +831,8 @@ class KeepOldFlow(unittest.TestCase):
         self.assertIsNone(aliyun.describe_eip(self.account, allocation_id=new_id))
         self.assertEqual(repo.get_dns_record("live.example.com")["last_ip"], self.old.public_ip)
         self.assertEqual(repo.get_server(self.server_id)["public_ip"], self.old.public_ip)
-        self.assertIn("已回退旧 IP", result["event"]["detail"])
+        # 概览方向跟通知首行一致：回退是「新 → 旧」，不再写「已回退旧 IP」
+        self.assertIn(f"{swapped['new_ip']} → {self.old.public_ip}", result["event"]["detail"])
         # 事件标题与通知标题同源：IP 回退成功，不再写「已退回旧 IP」
         self.assertTrue(result["event"]["title"].startswith("IP 回退成功"))
         self.assertEqual(swapped["new_ip"], new_id and swapped["new_ip"])
@@ -883,7 +884,7 @@ class KeepOldFlow(unittest.TestCase):
             "IP 更换成功", "测试机", instance_id="i-test", region_id="cn-hongkong",
             from_ip="1.1.1.1", to_ip="2.2.2.2", ip="2.2.2.2",
             ddns="✅ 已同步", bandwidth="EIP 独立带宽 200 Mbps",
-            old_state="已保留（可回退）",
+            peer_label="旧 IP", peer_ip="1.1.1.1", peer_state="已保留（可回退）",
         )
         self.assertEqual(note.title, "CDT IP 更换成功报告（实例：测试机）")
         self.assertIn("🌐", note.text)
@@ -893,18 +894,22 @@ class KeepOldFlow(unittest.TestCase):
         self.assertIn("┃ 🌐 IP：2.2.2.2", note.text)
         self.assertIn("┃ ☁️ DDNS：✅ 已同步", note.text)
         self.assertIn("┃ 📶 带宽：EIP 独立带宽 200 Mbps", note.text)
+        # 另一张 IP 的去向：保留用 🔙，不再借用实例的 📦
+        self.assertIn("┃ 🔙 旧 IP：1.1.1.1 已保留（可回退）", note.text)
         self.assertIn("━━━", note.text)
         # 顺序：IP 在 DDNS 之上，带宽在旧 IP 之上
         self.assertLess(note.text.index("┃ 🌐 IP："), note.text.index("┃ ☁️ DDNS："))
-        self.assertLess(note.text.index("┃ 📶 带宽："), note.text.index("┃ 📦 旧 IP："))
+        self.assertLess(note.text.index("┃ 📶 带宽："), note.text.index("┃ 🔙 旧 IP："))
 
         # 包内报包带宽，不把申请用的默认独立带宽写出去
         shared = messages.eip_replace(
             "IP 更换成功", "测试机", instance_id="i-test", region_id="cn-hongkong",
             from_ip="1.1.1.1", to_ip="2.2.2.2", ip="2.2.2.2",
-            bandwidth="共享带宽包 2000 Mbps", old_state="已释放",
+            bandwidth="共享带宽包 2000 Mbps",
+            peer_label="旧 IP", peer_ip="1.1.1.1", peer_state="已释放",
         )
         self.assertIn("┃ 📶 带宽：共享带宽包 2000 Mbps", shared.text)
+        self.assertIn("┃ 🗑 旧 IP：1.1.1.1 已释放", shared.text)
         self.assertEqual(eip._bandwidth_text({"bandwidth": "5", "bandwidth_package_id": "cbwp-1",
                                              "package_bandwidth": "2000"}),
                          "共享带宽包 2000 Mbps")
@@ -916,6 +921,43 @@ class KeepOldFlow(unittest.TestCase):
             "❌ 更新失败",
         )
         self.assertEqual(eip._ddns_text({}), "")
+
+    def test_every_report_has_one_peer_ip_line(self):
+        """四类结果都只有「一张生效 IP + 一张另一张的去向」，行数不再忽多忽少。
+
+        回退报告以前比更换报告少一行，用户看不出那张被换掉的新 IP 到底释放了没有。
+        """
+        cases = [
+            ({"old_ip": "1.1.1.1", "new_ip": "2.2.2.2", "old_id": "eip-o", "old_kept": True},
+             ("旧 IP", "1.1.1.1", "已保留（可回退）")),
+            ({"old_ip": "1.1.1.1", "new_ip": "2.2.2.2", "old_id": "eip-o", "released": "eip-o"},
+             ("旧 IP", "1.1.1.1", "已释放")),
+            ({"action": "rollback", "old_ip": "1.1.1.1", "new_ip": "2.2.2.2",
+              "new_id": "eip-n", "released": "eip-n"},
+             ("新 IP", "2.2.2.2", "已释放")),
+            ({"action": "release", "old_ip": "1.1.1.1", "new_ip": "2.2.2.2",
+              "old_id": "eip-o", "released": "eip-o"},
+             ("旧 IP", "1.1.1.1", "已释放")),
+        ]
+        for data, expected in cases:
+            self.assertEqual(eip._peer(data, True), expected)
+        # 释放还没确认时不谎报「已释放」
+        self.assertEqual(
+            eip._peer({"action": "rollback", "old_ip": "1.1.1.1", "new_ip": "2.2.2.2",
+                       "new_id": "eip-n"}, True),
+            ("新 IP", "2.2.2.2", "释放未确认"),
+        )
+        # 失败通知不写这一行：这时两张 IP 的下场都还没定论
+        self.assertEqual(eip._peer({"old_ip": "1.1.1.1"}, False), ("", "", ""))
+
+        note = messages.eip_replace(
+            "IP 回退成功", "测试机", from_ip="2.2.2.2", to_ip="1.1.1.1", ip="1.1.1.1",
+            ddns="✅ 已同步", bandwidth="共享带宽包 1000 Mbps",
+            peer_label="新 IP", peer_ip="2.2.2.2", peer_state="已释放",
+        )
+        self.assertIn("┃ 🗑 新 IP：2.2.2.2 已释放", note.text)
+        # 顺序：带宽 → 另一张 IP 的去向 → 分隔线，三类报告一致
+        self.assertLess(note.text.index("┃ 📶 带宽："), note.text.index("┃ 🗑 新 IP："))
 
     def test_actions_need_a_kept_old_ip(self):
         self.submit()

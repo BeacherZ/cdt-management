@@ -465,13 +465,16 @@ export default function App() {
     setEipDialog({ server })
   }
 
-  /** 回退旧 IP：把旧 IP 绑回去、当前 IP 释放掉（只对「保留旧 IP」的换法有效） */
+  /** 回退旧 IP：把旧 IP 绑回去、新 IP 释放掉（只对「保留旧 IP」的换法有效） */
   function rollbackEip(server: Server) {
+    // 三个 IP 弹窗互斥：先收起可能还开着的提示框，避免两层叠在一起
+    setConfirmBox(null)
     setEipAction({ server, action: 'rollback' })
   }
 
   /** 释放保留着的旧 IP，结束这次更换 */
   function releaseOldEip(server: Server) {
+    setConfirmBox(null)
     setEipAction({ server, action: 'release' })
   }
 
