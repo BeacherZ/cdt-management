@@ -833,6 +833,12 @@ class KeepOldFlow(unittest.TestCase):
         self.assertEqual(repo.get_server(self.server_id)["public_ip"], self.old.public_ip)
         # 概览方向跟通知首行一致：回退是「新 → 旧」，不再写「已回退旧 IP」
         self.assertIn(f"{swapped['new_ip']} → {self.old.public_ip}", result["event"]["detail"])
+        # 概览的 DDNS 跟换班事件同一句：解析确实改过就写「（已更新）」
+        self.assertIn("✅ DDNS已同步（已更新）", result["event"]["detail"])
+        # 流程日志要落到「已释放」，不能停在「正在释放」就收尾
+        steps = [step["text"] for step in result["event"]["progress"]]
+        self.assertIn(f"新 IP 已释放（{new_id}），回退完成", steps)
+        self.assertEqual(steps[-1], f"新 IP 已释放（{new_id}），回退完成")
         # 事件标题与通知标题同源：IP 回退成功，不再写「已退回旧 IP」
         self.assertTrue(result["event"]["title"].startswith("IP 回退成功"))
         self.assertEqual(swapped["new_ip"], new_id and swapped["new_ip"])
@@ -922,6 +928,34 @@ class KeepOldFlow(unittest.TestCase):
         )
         self.assertEqual(eip._ddns_text({}), "")
 
+    def test_event_brief_says_whether_dns_actually_changed(self):
+        """概览跟换班事件同一句：`✅ DDNS已同步（已更新）`，不能只写「已同步」。
+
+        用户在同一份事件列表里看到换班写「（已更新）」、换 IP 只写「已同步」，
+        分不清解析到底动没动。通知仍用短句，不带括号说明。
+        """
+        moved = {"dns_outcomes": {"a.example.com": ""}, "dns_changed": ["a.example.com"]}
+        self.assertEqual(eip._ddns_brief(moved), "✅ DDNS已同步（已更新）")
+        # 解析本来就指着目标 IP：同步走了但没改记录
+        self.assertEqual(
+            eip._ddns_brief({"dns_outcomes": {"a.example.com": ""}}),
+            "✅ DDNS已同步（IP 未变化）",
+        )
+        self.assertEqual(
+            eip._ddns_brief({
+                "dns_outcomes": {"a.example.com": "", "b.example.com": ""},
+                "dns_changed": ["a.example.com"],
+            }),
+            "✅ DDNS已同步（已更新 1 条 / 未变化 1 条）",
+        )
+        self.assertEqual(
+            eip._ddns_brief({"dns_outcomes": {"a.example.com": "超时"}}), "❌ DDNS更新失败",
+        )
+        # 释放旧 IP 这类不动解析的动作不写这一段，概览不该凭空多一句
+        self.assertEqual(eip._ddns_brief({}), "")
+        # 通知侧保持短句
+        self.assertEqual(eip._ddns_text(moved), "✅ 已同步")
+
     def test_every_report_has_one_peer_ip_line(self):
         """四类结果都只有「一张生效 IP + 一张另一张的去向」，行数不再忽多忽少。
 
@@ -958,6 +992,21 @@ class KeepOldFlow(unittest.TestCase):
         self.assertIn("┃ 🗑 新 IP：2.2.2.2 已释放", note.text)
         # 顺序：带宽 → 另一张 IP 的去向 → 分隔线，三类报告一致
         self.assertLess(note.text.index("┃ 📶 带宽："), note.text.index("┃ 🗑 新 IP："))
+
+    def test_failed_event_does_not_claim_a_direction(self):
+        """失败的事件概览不能写「旧 → 新」：IP 没换过去，箭头会让人以为换成了。"""
+        data = {
+            "old_ip": "1.1.1.1", "new_ip": "2.2.2.2", "reason": "更换失败：实例状态异常 / 已恢复旧 IP",
+            "dns_outcomes": {"a.example.com": ""}, "dns_changed": ["a.example.com"],
+        }
+        failed = eip._detail(data, success=False)
+        self.assertNotIn("→", failed)
+        self.assertIn("已恢复旧 IP", failed)
+        # 成功时才给方向，其它段照旧
+        self.assertEqual(
+            eip._detail(data, success=True),
+            "1.1.1.1 → 2.2.2.2 / 更换失败：实例状态异常 / 已恢复旧 IP / ✅ DDNS已同步（已更新）",
+        )
 
     def test_actions_need_a_kept_old_ip(self):
         self.submit()

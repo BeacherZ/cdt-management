@@ -271,6 +271,20 @@ def _warnings(data: dict[str, Any]) -> str:
     return " / ".join(filter(None, (data.get("dns_warning"), data.get("warning"))))
 
 
+def _detail(data: dict[str, Any], success: bool = True) -> str:
+    """事件概览那一行：方向 / 原因 / DDNS / 警告，四段都可能缺。
+
+    失败时不写方向：那时 IP 通常已经退回旧的，再摆一个「旧 → 新」会让人以为换成了；
+    到底停在哪一步由「原因」那段交代（回滚成功时那里会补「已恢复旧 IP」）。
+    """
+    return " / ".join(filter(None, (
+        _summary(data) if success else "",
+        data.get("reason"),
+        _ddns_brief(data),
+        _warnings(data),
+    )))
+
+
 def _ddns_text(data: dict[str, Any]) -> str:
     # 只看这一轮真正写过的域名：attempted 是上一轮遗留的快照，拿它计数会把
     # 「释放旧 IP」这种不动解析的收尾也写成「已同步 N 个域名」。
@@ -286,11 +300,32 @@ def _ddns_text(data: dict[str, Any]) -> str:
     return "✅ 已同步"
 
 
+def _ddns_brief(data: dict[str, Any]) -> str:
+    """事件概览里那段 DDNS：跟换班 / 均衡 / 保活写成同一句。
+
+    通知用短句（`✅ 已同步`），概览要交代「到底动没动」，所以照 dns.report 的
+    写法补成 `✅ DDNS已同步（已更新）` / `（IP 未变化）`。以前概览写
+    `DDNS ✅ 已同步`，和换班事件那一行的形状对不上，同一个列表里像两套系统。
+    """
+    outcomes = data.get("dns_outcomes") or {}
+    if not outcomes:
+        return ""
+    if any(outcomes.values()):
+        return "❌ DDNS更新失败"
+    moved = len([name for name in outcomes if name in set(data.get("dns_changed") or [])])
+    total = len(outcomes)
+    if moved == total:
+        return "✅ DDNS已同步（已更新）"
+    if not moved:
+        return "✅ DDNS已同步（IP 未变化）"
+    return f"✅ DDNS已同步（已更新 {moved} 条 / 未变化 {total - moved} 条）"
+
+
 def _event_title(job: dict[str, Any], success: bool) -> str:
     """事件与通知共用的标题：IP 更换成功 / IP 回退成功 / IP 释放成功……
 
     以前失败一律写「更换 IP 失败」、回退成功写「已回退旧 IP」，同一件事在事件列表
-    和通知里是两套说法。现在按动作 + 结果拼，两边一字不差；对外只说「IP」，不写 IP。
+    和通知里是两套说法。现在按动作 + 结果拼，两边一字不差；对外只说「IP」，不写 EIP。
     """
     action = str(job["data"].get("action") or "")
     if action == "rollback":
@@ -381,10 +416,7 @@ def _finish(job: dict[str, Any], config: dict[str, str], *, success: bool, stage
     title = _event_title(job, success)
     warning = _warnings(data)
     # DDNS 结果同时进事件概览：光写在进度里，事件列表那行看不出解析到底改没改
-    ddns = _ddns_text(data)
-    detail = " / ".join(
-        filter(None, (_summary(data), data.get("reason"), f"DDNS {ddns}" if ddns else "", warning))
-    )
+    detail = _detail(data, success)
     conn = db.connect()
     conn.execute("BEGIN IMMEDIATE")
     try:
@@ -742,6 +774,12 @@ def _move_dns(job: dict[str, Any], record: dict, config: dict[str, str], rollbac
         repo.set_dns_state(name, ip, ddns.STATUS_SYNCED)
         repo.clear_flag(f"dns_retry:{name}")
         repo.clear_flags_like(f"dns_fail:{name}:")
+    # 记下「这条记录确实被改过」：事件概览要跟换班一样写「已更新」，
+    # 只写「已同步」看不出解析到底动没动（本来就已经指向目标时会跳过）。
+    changed = [str(item) for item in (data.get("dns_changed") or [])]
+    if name not in changed:
+        changed.append(name)
+        _save(job, dns_changed=changed)
     _step(job, f"{'已恢复' if rollback else '已更新'} DNS {name} → {ip}")
 
 
@@ -1054,11 +1092,7 @@ def _cleanup(job: dict[str, Any], account: dict, config: dict[str, str]) -> None
     if event.get("status") == "running":
         _finish(job, config, success=success)
     else:
-        ddns = _ddns_text(data)
-        detail = " / ".join(filter(None, (
-            _summary(data), data.get("reason"), f"DDNS {ddns}" if ddns else "",
-            _warnings(data), f"{label}已自动释放",
-        )))
+        detail = " / ".join(filter(None, (_detail(data, success), f"{label}已自动释放")))
         level = "warning" if _warnings(data) else "info" if success else "error"
         repo.update_event(job["event_id"], level=level, detail=detail)
         _save(job, "finished")
@@ -1160,7 +1194,9 @@ def _rollback_kept(job: dict[str, Any], account: dict, config: dict[str, str]) -
     _step(job, f"已确认 ECS 公网 IP 恢复为 {old_ip}")
     # 回退也要在事件和通知里留下解析的去向：这一轮重新记 outcomes，
     # 不继承上一次更换时那份（那批是「改到新 IP」的结果，跟这次方向相反）。
+    # dns_changed 同理要清空，否则概览会拿上一轮「改到新 IP」的记录说「已更新」。
     outcomes: dict[str, str] = {}
+    _save(job, dns_changed=[])
     for record in data.get("records", []):
         if record["name"] not in data.get("attempted", []):
             continue
@@ -1187,6 +1223,9 @@ def _rollback_cleanup(job: dict[str, Any], account: dict, config: dict[str, str]
             _leave_package(job, account, new_id, "新 IP")
             _step(job, f"正在释放新 IP（{new_id}）")
             _release(account, new_id)
+            # 收尾这一步必须有回执：_release 内部已经等到「查不到这张 IP」才返回，
+            # 但日志里只留下「正在释放」，弹窗停在最后一句像是被截断了。
+            _step(job, f"新 IP 已释放（{new_id}），回退完成")
         except Exception as exc:  # noqa: BLE001
             warning = f"新 IP（{new_id}）释放未确认，将自动重试：{_error(exc, config)}"
             _save(job, retry_at=int(time.time()) + 300, warning=warning, old_kept=False)
@@ -1214,6 +1253,7 @@ def _release_kept(job: dict[str, Any], account: dict, config: dict[str, str]) ->
         _leave_package(job, account, old_id, "旧 IP")
         _step(job, f"正在释放旧 IP（{old_id}）")
         _release(account, old_id)
+        _step(job, f"旧 IP 已释放（{old_id}），本次更换已结束")
     _save(job, warning="", old_kept=False, released=old_id, summary=f"已释放旧 IP {old_ip}", title="旧 IP 已释放")
     if (repo.get_event(job["event_id"]) or {}).get("status") == "running":
         _finish(job, config, success=True)
