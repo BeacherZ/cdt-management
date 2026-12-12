@@ -5439,11 +5439,12 @@ input[type='number']::-webkit-inner-spin-button {
 /* 卡片上的「旧 IP 已保留」行：一行文字 + 两个小按钮，不占额外卡片高度 */
 .eip-kept-row {
   display: flex;
-  justify-content: flex-end;
+  justify-content: space-between;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 6px 8px;
+  flex-wrap: nowrap;
+  /* 卡片窄（三列时约 317px）：间距收紧一点，文字才排得下一整行 */
+  gap: 4px;
+  padding: 6px 6px;
   /* 旧 IP 没处理就一直在计费：红虚线提醒尽早回退或释放 */
   border: 1px dashed var(--red);
   border-radius: 8px;
@@ -5451,18 +5452,33 @@ input[type='number']::-webkit-inner-spin-button {
   color: var(--muted);
 }
 .eip-kept-text {
-  /* 占满一整行：让两个按钮在第二行并排，而不是一个按钮一行 */
-  flex: 1 1 100%;
+  /* 桌面一行排下：文字吃剩余宽度、超长省略，按钮固定不压缩 */
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* 按钮不许被文字挤扁，也不许断行；两侧内边距收窄，把宽度让给 IP 那行字 */
+.eip-kept-row .btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  padding: 0 7px;
+  gap: 4px;
 }
 
 @media (max-width: 700px) {
   /* 手机上两列会把值挤成省略号，退回单列 */
   .eip-kv {
     grid-template-columns: 1fr;
+  }
+  /* 手机一行放不下：文字独占一行，两个按钮换到下一行靠右 */
+  .eip-kept-row {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .eip-kept-text {
+    flex: 1 1 100%;
   }
   .eip-kv-row {
     border-right: none;

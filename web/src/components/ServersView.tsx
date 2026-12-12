@@ -451,11 +451,19 @@ export default function ServersView({
                     <span className="eip-kept-text" title="旧 IP 已解绑但没释放，仍按闲置计费">
                       旧 IP {server.eip.old_ip || '—'} 已保留
                     </span>
-                    <button className="btn ghost sm" onClick={() => onRollbackEip(server)}>
-                      <Undo2 size={12} /> 回退旧 IP
+                    <button
+                      className="btn ghost sm"
+                      title="把旧 IP 绑回来，新 IP 释放"
+                      onClick={() => onRollbackEip(server)}
+                    >
+                      <Undo2 size={12} /> 回退
                     </button>
-                    <button className="btn ghost sm" onClick={() => onReleaseOldEip(server)}>
-                      <Trash2 size={12} /> 释放旧 IP
+                    <button
+                      className="btn ghost sm"
+                      title="释放旧 IP，不再计费"
+                      onClick={() => onReleaseOldEip(server)}
+                    >
+                      <Trash2 size={12} /> 释放
                     </button>
                   </div>
                 )}
