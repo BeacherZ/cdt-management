@@ -48,6 +48,9 @@ export default function EipActionDialog({ server, action, onClose, onDone }: Pro
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const timer = useRef(0)
+  // 进度日志只保留滚动，不截断：流程多的时候用户要能往回翻
+  const logRef = useRef<HTMLDivElement>(null)
+  const followRef = useRef(true)
 
   const oldIp = server.eip?.old_ip || ''
   const newIp = server.eip?.new_ip || ''
@@ -71,6 +74,13 @@ export default function EipActionDialog({ server, action, onClose, onDone }: Pro
     }, 2000)
     return () => window.clearInterval(timer.current)
   }, [operation?.pending, server.id])
+
+  // 新日志进来时贴到底部；用户手动上翻过就不再抢滚动位置
+  const logCount = operation?.event?.progress?.length ?? 0
+  useEffect(() => {
+    const el = logRef.current
+    if (el && followRef.current) el.scrollTop = el.scrollHeight
+  }, [logCount, operation?.pending])
 
   async function submit() {
     setBusy(true)
@@ -148,8 +158,16 @@ export default function EipActionDialog({ server, action, onClose, onDone }: Pro
             {operation.warning}
           </div>
         )}
-        <div className="eip-log">
-          {(operation.event?.progress ?? []).slice(-8).map((item) => (
+        <div
+          className="eip-log"
+          ref={logRef}
+          onScroll={() => {
+            const el = logRef.current
+            // 用户往上翻看历史时别把他拽回底部
+            if (el) followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48
+          }}
+        >
+          {(operation.event?.progress ?? []).map((item) => (
             <div className="eip-log-row" key={`${item.ts}-${item.text}`}>
               <span className="eip-log-time">
                 {new Date(item.ts * 1000).toLocaleTimeString('zh-CN', { hour12: false })}

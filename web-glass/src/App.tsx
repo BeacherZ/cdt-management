@@ -62,6 +62,8 @@ type ConfirmRequest = {
   hint?: string
   confirmText?: string
   failText?: string
+  /** 纯提示：只有一个「知道了」，不执行 run */
+  notice?: boolean
   run: () => Promise<void>
 }
 
@@ -447,19 +449,20 @@ export default function App() {
     })
   }
 
-  /** 打开更换 IP 的弹窗。旧 IP 还留着时先拦一下：再换一次就退不回去了 */
+  /**
+   * 打开更换 IP 的弹窗。
+   *
+   * 旧 IP 还保留着时直接拦下：再换一次会把当前 IP 也顶掉，被保留的那个就只能
+   * 去阿里云控制台处理了，面板上既回退不了也释放不了。这不是提醒，是不允许。
+   */
   function replaceEip(server: Server) {
     if (server.eip?.old_kept) {
       setConfirmBox({
-        title: '旧 IP 还没释放',
-        message: `「${server.label}」还保留着旧 IP ${server.eip.old_ip || ''}。`,
-        hint:
-          '再换一次 IP 会把当前这个 IP 也顶掉，被保留的旧 IP 只能去阿里云控制台手动处理，' +
-          '面板上既不能回退也不能释放。确定继续吗？',
-        confirmText: '仍然更换',
-        run: async () => {
-          setEipDialog({ server })
-        },
+        title: '旧 IP 未释放',
+        message: `「${server.label}」还保留着旧 IP ${server.eip.old_ip || ''}，不能再次更换 IP。`,
+        hint: '请先在实例卡片上「回退旧 IP」或「释放旧 IP」，再换新的 IP。',
+        notice: true,
+        run: async () => {},
       })
       return
     }
@@ -1159,6 +1162,7 @@ export default function App() {
           message={confirmBox.message}
           hint={confirmBox.hint}
           confirmText={confirmBox.confirmText}
+          notice={confirmBox.notice}
           busy={confirmBusy}
           onCancel={() => setConfirmBox(null)}
           onConfirm={() => void runConfirm()}

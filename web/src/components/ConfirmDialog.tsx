@@ -1,4 +1,4 @@
-import { TriangleAlert } from 'lucide-react'
+import { Info, TriangleAlert } from 'lucide-react'
 import { Modal } from './ui'
 
 type Props = {
@@ -8,6 +8,8 @@ type Props = {
   hint?: string
   confirmText?: string
   busy?: boolean
+  /** 纯提示：只有一个「知道了」，没有取消和确认两条路 */
+  notice?: boolean
   onCancel: () => void
   onConfirm: () => void
 }
@@ -24,23 +26,36 @@ export default function ConfirmDialog({
   hint,
   confirmText = '确认删除',
   busy = false,
+  notice = false,
   onCancel,
   onConfirm,
 }: Props) {
   return (
     <Modal
       title={title}
-      icon={<TriangleAlert size={14} style={{ color: 'var(--red)' }} />}
+      icon={
+        notice ? (
+          <Info size={14} style={{ color: 'var(--accent)' }} />
+        ) : (
+          <TriangleAlert size={14} style={{ color: 'var(--red)' }} />
+        )
+      }
       onClose={() => !busy && onCancel()}
       footer={
-        <>
-          <button className="btn ghost" onClick={onCancel} disabled={busy}>
-            取消
+        notice ? (
+          <button className="btn primary" onClick={onCancel}>
+            知道了
           </button>
-          <button className="btn danger" onClick={onConfirm} disabled={busy}>
-            {busy ? '处理中…' : confirmText}
-          </button>
-        </>
+        ) : (
+          <>
+            <button className="btn ghost" onClick={onCancel} disabled={busy}>
+              取消
+            </button>
+            <button className="btn danger" onClick={onConfirm} disabled={busy}>
+              {busy ? '处理中…' : confirmText}
+            </button>
+          </>
+        )
       }
     >
       <div className="confirm-body">

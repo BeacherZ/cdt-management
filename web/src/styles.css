@@ -5419,8 +5419,10 @@ input[type='number']::-webkit-inner-spin-button {
   background: var(--panel-inset);
   font-size: 12px;
   color: var(--muted);
-  max-height: 168px;
-  overflow: auto;
+  /* 流程多的时候要能往回翻：固定高度 + 内部滚动条，不截断内容 */
+  max-height: min(260px, 34vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .eip-log-row {
   display: flex;

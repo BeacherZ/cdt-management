@@ -49,6 +49,9 @@ export default function EipDialog({ server, onClose, onDone }: Props) {
   const [busy, setBusy] = useState(false)
   const requestId = useRef(newRequestId())
   const timer = useRef(0)
+  // 进度日志只保留滚动，不截断：流程多的时候用户要能往回翻
+  const logRef = useRef<HTMLDivElement>(null)
+  const followRef = useRef(true)
 
   async function load(force: boolean) {
     setLoading(true)
@@ -92,6 +95,13 @@ export default function EipDialog({ server, onClose, onDone }: Props) {
     }, 2000)
     return () => window.clearInterval(timer.current)
   }, [operation?.pending, server.id])
+
+  // 新日志进来时贴到底部；用户手动上翻过就不再抢滚动位置
+  const logCount = operation?.event?.progress?.length ?? 0
+  useEffect(() => {
+    const el = logRef.current
+    if (el && followRef.current) el.scrollTop = el.scrollHeight
+  }, [logCount, operation?.pending])
 
   async function submit() {
     if (!preview) return
@@ -188,8 +198,16 @@ export default function EipDialog({ server, onClose, onDone }: Props) {
             {operation.warning}
           </div>
         )}
-        <div className="eip-log">
-          {(operation.event?.progress ?? []).slice(-8).map((item) => (
+        <div
+          className="eip-log"
+          ref={logRef}
+          onScroll={() => {
+            const el = logRef.current
+            // 用户往上翻看历史时别把他拽回底部
+            if (el) followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48
+          }}
+        >
+          {(operation.event?.progress ?? []).map((item) => (
             <div className="eip-log-row" key={`${item.ts}-${item.text}`}>
               <span className="eip-log-time">
                 {new Date(item.ts * 1000).toLocaleTimeString('zh-CN', { hour12: false })}
@@ -297,8 +315,11 @@ export default function EipDialog({ server, onClose, onDone }: Props) {
             ))}
           </div>
           <div className="hint">
-            新 IP 按上面这套配置申请：带宽、线路、计费方式、资源组都保持一致
-            {preview?.bandwidth_package_id ? '，并先加入原共享带宽包再切换' : ''}。
+            {preview?.bandwidth_package_id
+              ? '新 IP 用默认独立带宽申请，先加入原共享带宽包再切换：入包后峰值就是包带宽，'
+                + '共享带宽包本身的带宽不会被调高或调低。线路、计费方式、资源组保持一致。'
+              : '新 IP 按旧 IP 的带宽申请，不额外调整：旧 IP 是 200 Mbps 就是 200 Mbps。'
+                + '线路、计费方式、资源组也保持一致。'}
           </div>
           <div style={{ marginTop: 8 }}>
             <button className="btn ghost sm" onClick={() => void load(true)} disabled={loading}>
