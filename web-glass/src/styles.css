@@ -3163,11 +3163,17 @@ input[type='number']::-webkit-inner-spin-button {
 
 .group-countdown b {
   font-family: inherit;
-  font-size: 15px;
-  font-weight: 550;
+  font-size: 13px;
+  font-weight: 600;
   letter-spacing: 0;
   font-variant-numeric: tabular-nums;
   color: var(--ink);
+}
+
+/* 「3 天 14 小时」是长格式：它比「03:14:22」宽得多，再放大加粗就抢过组名和状态胶囊，
+   跟着标签一个字号、正文字体，读起来才像同一句话 */
+.group-countdown.is-long b {
+  font-family: inherit;
 }
 
 /* 桌面只看标题行那份，元信息行那份是给手机准备的（≤700 反过来） */

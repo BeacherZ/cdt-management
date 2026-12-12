@@ -212,7 +212,8 @@ export default function GroupDialog({
       .filter((item) => item.span.span > 0 && item.row.server_id)
       .map((item) => `${item.span.startDay}–${item.span.endDay} 日 ${labelOf(item.row.server_id)}`)
     if (parts.length === 0) return '选好实例后，这里显示当月怎么分'
-    return `本月 ${monthDays} 天：${parts.join(' ｜ ')}`
+    // 换班时刻只影响「几点交接」，不改变日期段，所以放在句末一句带过
+    return `本月 ${monthDays} 天：${parts.join(' ｜ ')}，换班日 ${switchTime || '00:00'} 交班`
   }
 
   function update(index: number, patch: Partial<Row>) {

@@ -89,17 +89,22 @@ export default function ShiftView({
             const monthCycle = group.cycle === 'month'
             // 倒计时渲染两份（标题行 / 元信息行），由 CSS 按宽度二选一：
             // 手机标题行要同时装下组名 + 状态 + 三个操作，再塞 134px 进去组名就没了
-            const countdownOf = (place: 'head' | 'meta') =>
-              group.next_switch_at > 0 ? (
+            const countdownOf = (place: 'head' | 'meta') => {
+              if (!(group.next_switch_at > 0)) return null
+              const remain = countdown(group.next_switch_at, nowTs)
+              // 「3 天 14 小时」比「03:14:22」长得多，用同样的粗大字会跳出来抢戏，
+              // 长格式单独走 is-long：不放大、不加粗、不用等宽
+              return (
                 <span
-                  className={`group-countdown in-${place}`}
-                  title={`距下次自动换班还有 ${countdown(group.next_switch_at, nowTs)}`}
+                  className={`group-countdown in-${place}${remain.includes('天') ? ' is-long' : ''}`}
+                  title={`距下次自动换班还有 ${remain}`}
                 >
                   <Clock3 size={11} />
                   <span className="group-countdown-label">距下次切换</span>
-                  <b>{countdown(group.next_switch_at, nowTs)}</b>
+                  <b>{remain}</b>
                 </span>
-              ) : null
+              )
+            }
             return (
               <div className="card card-pad" key={group.id}>
                 <div className="group-head">
@@ -276,6 +281,8 @@ export default function ShiftView({
                           })`,
                       )
                       .join(' → ')}
+                    {/* 一月一轮的交接点由换班时刻决定，日期段本身看不出几点换人 */}
+                    {monthCycle && `，换班日 ${group.switch_time || '00:00'} 交班`}
                   </div>
                 )}
               </div>
