@@ -116,8 +116,12 @@ def summaries() -> dict[tuple[str, str], dict[str, Any]]:
     )
     out: dict[tuple[str, str], dict[str, Any]] = {}
     for row in rows:
-        data = json.loads(row["data"])
-        out[(str(server["instance_id"] or ""), str(server["region_id"] or ""))] = {
+        try:
+            data = json.loads(row["data"] or "{}")
+        except (TypeError, ValueError):
+            # 单条任务数据损坏不该让整个实例列表 500：跳过它，其余照常显示。
+            continue
+        out[(str(row["instance_id"] or ""), str(row["region_id"] or ""))] = {
             "pending": row["stage"] != "finished",
             "stage": row["stage"],
             "old_ip": str(data.get("old_ip") or ""),

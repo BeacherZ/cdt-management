@@ -808,6 +808,25 @@ class KeepOldFlow(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "旧 EIP 已释放"):
             eip.request_release_old(self.server_id)
 
+    def test_summaries_returns_latest_state_and_skips_broken_rows(self):
+        """实例列表靠 summaries() 一次拿全，这里曾经把 row 当成不存在的变量，整页 500。"""
+        db.execute(
+            "INSERT INTO eip_replacements(request_id, server_id, stage, data) VALUES(?,?,?,?)",
+            ("req-keep", self.server_id, "finished", json.dumps({
+                "old_ip": "1.1.1.1", "new_ip": "2.2.2.2", "old_kept": True,
+            })),
+        )
+        states = eip.summaries()
+        key = (self.account["instance_id"], self.account["region_id"])
+        self.assertIn(key, states)
+        self.assertEqual(states[key]["old_ip"], "1.1.1.1")
+        self.assertEqual(states[key]["new_ip"], "2.2.2.2")
+        self.assertTrue(states[key]["old_kept"])
+        self.assertFalse(states[key]["pending"])
+        # 单条任务数据损坏不能让整个列表抛错，跳过它即可
+        db.execute("UPDATE eip_replacements SET data='{broken' WHERE request_id='req-keep'")
+        self.assertEqual(eip.summaries(), {})
+
     def test_rollback_refused_when_old_ip_is_taken(self):
         self.submit(keep_old=True)
         self.drain()
