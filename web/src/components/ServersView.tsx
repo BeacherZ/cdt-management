@@ -38,6 +38,7 @@ import {
   OwnerIcon,
   gb,
   money,
+  probeReadText,
   statusLabel,
   statusTone,
   stoppedModeLabel,
@@ -569,17 +570,16 @@ function ServerTable({
                 </td>
                 <td data-label="流量 / 配额">
                   {/* 列表这列本来就窄（1440 下整表已经要横向滚动），探针双读数不再内联展开，
-                      只把明细挂到 title 上；卡片视图里才跟在判定值后面的括号里显示 */}
+                      只把明细挂到 title 上；卡片视图里才跟在判定值后面的括号里显示。
+                      文案直接复用卡片那一份（probeReadText），「已过期」才会两边一致 */}
                   <div
                     className="server-table-meter"
                     title={
-                      server.traffic_probe_gb == null
-                        ? undefined
-                        : `api ${
-                            server.traffic_api_gb == null
-                              ? '—'
-                              : gb(server.traffic_api_gb)
-                          } GB / vnstat ${gb(server.traffic_probe_gb)} GB`
+                      probeReadText(
+                        server.traffic_api_gb,
+                        server.traffic_probe_gb,
+                        server.probe?.state === 'stale',
+                      ) || undefined
                     }
                   >
                     <span className="server-table-mono">

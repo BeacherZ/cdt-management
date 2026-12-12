@@ -267,10 +267,8 @@ export function Meter({
   const meterTitle = `阈值线 ${thresholdPercent.toFixed(0)}% · ${fmtGb(threshold)} GB`
   // 文字那行写「总配额」而不是「配额」：这一格是实例设置里填的总量，和阈值/剩余
   // 区分开，避免读成「本包还剩多少」。
-  const probeText =
-    probe === null || probe === undefined
-      ? ''
-      : `（api ${api === null || api === undefined ? '—' : gb(api)} / vnstat ${gb(probe)}${probeStale ? ' · 已过期' : ''}）`
+  const probeRead = probeReadText(api, probe, probeStale)
+  const probeText = probeRead ? `（${probeRead}）` : ''
   // 紧凑模式是概览表格那种一百来像素宽的列，括号塞进去只会被截断，
   // 所以那里不画，改成并进悬停提示 —— 细节留给实例卡片。
   const labelTitle =
@@ -436,6 +434,18 @@ export function gb(value: number | null | undefined, digits = 2): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return '—'
   const base = 10 ** digits
   return (Math.round(value * base) / base).toFixed(digits)
+}
+
+/** 探针双读数的统一说法：卡片里那对括号、列表模式的悬停提示共用这一份。
+ *  两处各写一套时，「已过期」这种后缀最先漂：卡片上有、悬停里没有，
+ *  同一台机器两个地方两套说法。不带外层括号，调用方要括号自己套。 */
+export function probeReadText(
+  api: number | null | undefined,
+  probe: number | null | undefined,
+  stale = false,
+): string {
+  if (probe === null || probe === undefined) return ''
+  return `api ${gb(api)} / vnstat ${gb(probe)}${stale ? ' · 已过期' : ''}`
 }
 
 /* -------------------------------------------------------------- 金额 */
