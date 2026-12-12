@@ -8,6 +8,8 @@ import ServerPicker from './ServerPicker'
 type Cycle = 'day' | 'month'
 
 type Row = {
+  /** 行身份，只在前端用（不提交）：server_id 当 key 时空行全是 0，会撞成同一个 key */
+  uid: string
   /** 0 = 还没选实例 */
   server_id: number
   hours: number
@@ -19,9 +21,18 @@ type Row = {
   end_time: string
 }
 
+let rowSeq = 0
+
+/** 行 id：拖动排序后行对象跟着数据走，key 就不能再用下标 */
+function nextUid(): string {
+  rowSeq += 1
+  return `row-${rowSeq}`
+}
+
 /** 新建时先摆两行空位：选择框留空，由用户自己挑，不自动塞前两台 */
 function emptyRow(): Row {
   return {
+    uid: nextUid(),
     server_id: 0,
     hours: 12,
     days: 0,
@@ -140,6 +151,7 @@ export default function GroupDialog({
   const [rows, setRows] = useState<Row[]>(() => {
     if (group?.members?.length) {
       return group.members.map((member) => ({
+        uid: nextUid(),
         server_id: member.server_id,
         hours: member.hours,
         days: member.days ?? 0,
@@ -628,7 +640,7 @@ export default function GroupDialog({
               className={`member-row${dragFrom === index ? ' is-dragging' : ''}${
                 dragFrom !== null && dragTo === index && dragFrom !== index ? ' is-drop' : ''
               }`}
-              key={row.server_id}
+              key={row.uid}
             >
               <span
                 className="member-grip"
