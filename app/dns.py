@@ -275,7 +275,7 @@ def state_of(row: dict[str, Any], target: dict[str, Any] | None) -> str:
         return STATE_UNBOUND
     live = desired_ip(target)
     if not live:
-        # 「在跑但公网 IP 还没拿到」（EIP 还没绑上 / 刚启动）跟「没在跑」是两件事：
+        # 「在跑但公网 IP 还没拿到」（IP 还没绑上 / 刚启动）跟「没在跑」是两件事：
         # 以前都判成 idle，界面写「目标未运行」，人看着像机器挂了，实际马上就绪。
         if target.get("running") or str(target.get("status") or "") in _TRANSIENT_STATUS:
             return STATE_PENDING
@@ -317,7 +317,7 @@ def sync_record(
         return ddns.DDNSResult(STATUS_UNBOUND, f"{record} 不在记录名列表里")
 
     if ip is not None and not ip:
-        # 调用方明确给了空 IP（实例刚起、EIP 还没分配）：这一轮不同步，也**不要**
+        # 调用方明确给了空 IP（实例刚起、IP 还没分配）：这一轮不同步，也**不要**
         # 按失败把 last_status 覆盖成「IP 无效」——上次的「✅ 已同步」还要留着，
         # 下一轮拿到真实 IP 再改。以前空串会一路走到 ddns.sync，界面开始报假异常。
         return ddns.DDNSResult(STATUS_NO_IP, "实例还没有可用的公网 IP", ip="")
@@ -567,7 +567,7 @@ def reconcile(config: dict[str, str], force: bool = False) -> list[dict[str, Any
         kind = row.get("target_kind") or ""
         target_id = int(row.get("target_id") or 0)
         if not kind or eip.target_pending(kind, target_id, blocked):
-            # 目标正在换 EIP：它的 IP 正在变，这时候同步只会写进中间态
+            # 目标正在换 IP：它的 IP 正在变，这时候同步只会写进中间态
             continue
         record = str(row["record"])
         target = target_info(kind, int(row.get("target_id") or 0), servers, now_ts)

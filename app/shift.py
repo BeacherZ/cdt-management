@@ -916,7 +916,7 @@ class Engine:
         grouped: set[int],
     ) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
-        # 正在换 EIP 的机器先别动：切换窗口里读到的 IP / 状态都是中间态
+        # 正在换 IP 的机器先别动：切换窗口里读到的 IP / 状态都是中间态
         blocked = eip.pending_ids(critical=True)
         for item in repo.list_keepalives():
             server_id = int(item["server_id"])
@@ -1304,8 +1304,8 @@ class Engine:
         group_id = int(group["id"])
         name = group.get("name") or f"#{group_id}"
         if eip.group_pending(group):
-            # 组内有机器在换 EIP：这一轮整组跳过，等它换完再按正常节奏走
-            return {"group_id": group_id, "skipped": "正在更换 EIP"}
+            # 组内有机器在换 IP：这一轮整组跳过，等它换完再按正常节奏走
+            return {"group_id": group_id, "skipped": "正在更换 IP"}
 
         if not group.get("enabled"):
             # 停用组时把仍在转的事件收尾：否则保存停用后，最近事件里那条
@@ -1844,7 +1844,7 @@ class Engine:
             return {"group_id": group_id, "slot": slot_key, "ready": False, "stage": "starting_duty"}
 
         # 4) 当班已 Running：先确认公网 IP 就绪（DDNS 启用时）。
-        #    ECS 开机后 EIP 绑定有几秒延迟，IP 没就绪就等下一轮，避免把空 IP 写进解析。
+        #    ECS 开机后 IP 绑定有几秒延迟，IP 没就绪就等下一轮，避免把空 IP 写进解析。
         ddns_enabled = config.get("ddns_enabled") == "1"
         has_ip = bool(str(duty.get("public_ip") or "").strip())
         if ddns_enabled and not has_ip:
@@ -1863,7 +1863,7 @@ class Engine:
             self._maybe_report_timeout(
                 group, config, now_ts, slot_key, shift_start, duty, others, notify_enabled
             )
-            # 等公网 IP 就绪（EIP 绑定有几秒延迟）同样要加速，否则白等一轮巡检
+            # 等公网 IP 就绪（IP 绑定有几秒延迟）同样要加速，否则白等一轮巡检
             self._mark_awaiting(group_id, slot_key)
             return {"group_id": group_id, "slot": slot_key, "ready": False, "stage": "waiting_ip"}
 

@@ -198,16 +198,16 @@ def _find_record(
     payload = response.json()
     if payload.get("success") and payload.get("result"):
         items = payload["result"]
-        # unique：换 EIP 时必须确认只有一条 A 记录，多条时不能瞎挑一条改
+        # unique：换 IP 时必须确认只有一条 A 记录，多条时不能瞎挑一条改
         if unique and (len(items) != 1 or (payload.get("result_info") or {}).get("total_count", 1) != 1):
-            raise ValueError(f"{record} 有多条 A 记录，无法安全切换 EIP")
+            raise ValueError(f"{record} 有多条 A 记录，无法安全切换 IP")
         item = items[0]
         return str(item["id"]), str(item.get("content") or "")
     return None
 
 
 def snapshot_ip(config: dict[str, str], name: str, mock_ip: str) -> dict[str, str]:
-    """读取实际 A 记录及其标识，供 EIP 切换和断点恢复使用。"""
+    """读取实际 A 记录及其标识，供 IP 切换和断点恢复使用。"""
     if settings.DRY_RUN:
         return {"name": name, "ip": mock_ip, "record_id": "", "zone_id": ""}
     _force_ipv4()

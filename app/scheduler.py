@@ -36,7 +36,7 @@ _shift_thread: threading.Thread | None = None
 # 整段切换都在等「接替那台什么时候 Running」，所以这条通道就是它的到位判定。
 _balance_thread: threading.Thread | None = None
 
-# 更换 EIP：独占通道。执行期间其他自动动作全部让路（共享闸门），
+# 更换 IP：独占通道。执行期间其他自动动作全部让路（共享闸门），
 # 避免对账/换班/均衡在「旧 IP 已解绑、新 IP 未绑上」的窗口里动这台实例。
 _eip_thread: threading.Thread | None = None
 
@@ -92,15 +92,15 @@ def _eip_loop() -> None:
             if eip.process_one():
                 continue
         except Exception:  # noqa: BLE001
-            log.exception("EIP 后台任务异常")
-        # 1 秒一轮：EIP 任务常被对账/换班占着闸门，等到最后一个读者退出时
+            log.exception("IP 后台任务异常")
+        # 1 秒一轮：IP 任务常被对账/换班占着闸门，等到最后一个读者退出时
         # shared() 会 WAKE，但中间那道缝很短，间隔太长就会一直错过
         eip.WAKE.wait(1)
         eip.WAKE.clear()
 
 
 def _automate(action, *args) -> None:
-    """自动动作走共享闸门：EIP 执行期间直接跳过，不抢实例。"""
+    """自动动作走共享闸门：IP 执行期间直接跳过，不抢实例。"""
     with eip.shared() as allowed:
         if allowed:
             action(*args)
@@ -260,7 +260,7 @@ def _confirm_pending_events(now_ts: float | None = None) -> None:
     keepalive_ids: set[int] | None = None
     keepalive_schedules: dict[int, dict] | None = None
     local_now = dt.datetime.fromtimestamp(now, _timezone(config.get("timezone") or "Asia/Shanghai"))
-    # 换 EIP 的实例先别确认状态：切换窗口里读到的 IP/状态本来就是中间态
+    # 换 IP 的实例先别确认状态：切换窗口里读到的 IP/状态本来就是中间态
     blocked = eip.pending_ids(critical=True)
     for event in repo.list_pending_events():
         event_id = int(event["id"])
@@ -463,7 +463,7 @@ def _confirm_pending_events(now_ts: float | None = None) -> None:
                     # 覆盖掉 —— 原本「✅ 已同步」的记录变成「待同步」黄点，界面开始报假异常。
                     ddns_report = dns.no_sync_report(config)
                 elif not info.public_ip:
-                    # 到位了但 EIP 还没分配：这一轮不同步，但也要如实说明，
+                    # 到位了但 IP 还没分配：这一轮不同步，但也要如实说明，
                     # 不能让概览只剩一个「运行中」。
                     ddns_report = dns.DDNSReport(
                         dns.STATUS_NO_IP, dns.STATUS_NO_IP, dns.STATUS_NO_IP, []

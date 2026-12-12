@@ -588,7 +588,7 @@ def get_instance(account: dict) -> InstanceInfo:
         with _MOCK_LOCK:
             state = _mock(account)
             _mock_advance(state)
-            # 先取 EIP：这一步会把「重启前存到库里的 EIP 状态」恢复回来并校正 public_ip。
+            # 先取 IP：这一步会把「重启前存到库里的 IP 状态」恢复回来并校正 public_ip。
             # 顺序反了的话，进程重启后 get_instance 会返回内存里现造的默认 IP。
             eip_id = _mock_instance_eip(account, state)
             return InstanceInfo(
@@ -805,7 +805,7 @@ def _vpc_eip_request(
 def describe_eip(account: dict, *, allocation_id: str = "", name: str = "") -> dict[str, Any] | None:
     """按已知资源 ID 或本次操作独有的名称查询，空结果与读失败分开。"""
     if bool(allocation_id) == bool(name):
-        raise ValueError("查询 EIP 必须提供 AllocationId 或名称")
+        raise ValueError("查询 IP 必须提供 AllocationId 或名称")
     field, value = ("AllocationId", allocation_id) if allocation_id else ("Name", name)
     if settings.DRY_RUN:
         with _MOCK_LOCK:
@@ -816,23 +816,23 @@ def describe_eip(account: dict, *, allocation_id: str = "", name: str = "") -> d
         payload = _vpc_eip_request(account, "DescribeEipAddresses", **params, PageSize=10)
         rows = (payload.get("EipAddresses") or {}).get("EipAddress") or []
         if str(payload.get("TotalCount")) != str(len(rows)) or not isinstance(rows, list):
-            raise EIPRequestError("EIP 查询结果不完整")
+            raise EIPRequestError("IP 查询结果不完整")
         matches = [row for row in rows if row.get(field) == value]
         if len(matches) != len(rows):
-            raise EIPRequestError("EIP 查询结果与筛选条件不一致")
+            raise EIPRequestError("IP 查询结果与筛选条件不一致")
     if len(matches) > 1:
-        raise EIPRequestError("EIP 查询返回多个匹配资源")
+        raise EIPRequestError("IP 查询返回多个匹配资源")
     return matches[0] if matches else None
 
 
 def describe_eip_address(
     account: dict, ip: str, *, timeout: int | None = None,
 ) -> dict[str, Any] | None:
-    """按公网 IP 直接查 EIP，一次调用拿到带宽/计费/带宽包。
+    """按公网 IP 直接查 IP，一次调用拿到带宽/计费/带宽包。
 
-    预览路径刻意只打一次阿里云接口：原来串行调「实例 + EIP + 带宽包」三次，
+    预览路径刻意只打一次阿里云接口：原来串行调「实例 + IP + 带宽包」三次，
     单次超时 12s 且自动重试，最坏能拖到几十秒，经 Cloudflare 隧道时会被掐成 502。
-    EIP 记录本身已带 Bandwidth / InternetChargeType / BandwidthPackageId，
+    IP 记录本身已带 Bandwidth / InternetChargeType / BandwidthPackageId，
     不需要再查实例和带宽包。
     """
     if not ip:
@@ -846,10 +846,10 @@ def describe_eip_address(
     )
     rows = (payload.get("EipAddresses") or {}).get("EipAddress") or []
     if not isinstance(rows, list):
-        raise EIPRequestError("EIP 查询结果格式异常")
+        raise EIPRequestError("IP 查询结果格式异常")
     matches = [row for row in rows if str(row.get("IpAddress") or "") == ip]
     if len(matches) > 1:
-        raise EIPRequestError("同一 IP 返回了多个 EIP 资源")
+        raise EIPRequestError("同一 IP 返回了多个 IP 资源")
     return matches[0] if matches else None
 
 
@@ -1031,13 +1031,13 @@ def _mock_eip_change(account: dict, allocation_id: str, status: str, target: str
         row = resources.get(allocation_id)
         expected = "InUse" if status == "Unassociating" else "Available"
         if row is None or row["Status"] != expected:
-            raise EIPRequestError("模拟 EIP 状态不允许此操作", uncertain=False)
+            raise EIPRequestError("模拟 IP 状态不允许此操作", uncertain=False)
         if status == "Releasing" and row.get("BandwidthPackageId"):
-            raise EIPRequestError("模拟 EIP 必须先移出共享带宽包", uncertain=False)
+            raise EIPRequestError("模拟 IP 必须先移出共享带宽包", uncertain=False)
         if status == "Associating" and any(other["Status"] in (
             "InUse", "Unassociating", "Associating"
         ) for other in resources.values()):
-            raise EIPRequestError("模拟实例仍有 EIP 关联", uncertain=False)
+            raise EIPRequestError("模拟实例仍有 IP 关联", uncertain=False)
         row.update(Status=status, _until=time.time() + _mock_op_delay(), _target=target)
         _store_mock_eips(account, resources)
         _mock_eips(account)
@@ -1069,11 +1069,11 @@ def _mock_bandwidth_package_change(account: dict, package_id: str, allocation_id
         resources = _mock_eips(account)
         row = resources.get(allocation_id)
         if package is None or row is None or row["Status"] != "Available" or row.get("_package_action"):
-            raise EIPRequestError("模拟 EIP 状态不允许修改共享带宽包", uncertain=False)
+            raise EIPRequestError("模拟 IP 状态不允许修改共享带宽包", uncertain=False)
         current_package = row.get("BandwidthPackageId")
         if joining:
             if current_package or row["ISP"] != package["ISP"]:
-                raise EIPRequestError("模拟 EIP 的包归属或线路不符合加包条件", uncertain=False)
+                raise EIPRequestError("模拟 IP 的包归属或线路不符合加包条件", uncertain=False)
             row.update(
                 EipBandwidth=row["Bandwidth"], BandwidthPackageId=package_id,
                 BandwidthPackageType="CommonBandwidthPackage", BandwidthPackageBandwidth=package["Bandwidth"],
@@ -1082,7 +1082,7 @@ def _mock_bandwidth_package_change(account: dict, package_id: str, allocation_id
         elif current_package == package_id:
             row["_package_action"] = "leave"
         else:
-            raise EIPRequestError("模拟 EIP 不在此共享带宽包", uncertain=False)
+            raise EIPRequestError("模拟 IP 不在此共享带宽包", uncertain=False)
         row["_package_until"] = time.time() + _mock_op_delay()
         _store_mock_eips(account, resources)
         _mock_eips(account)

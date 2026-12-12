@@ -572,13 +572,13 @@ def _keepalive_window(payload: dict[str, Any]) -> tuple[str, str, int, int]:
 
 
 def _eip_guard(handler):
-    """换 EIP 执行期间不接受并发的写操作：省得两边同时动同一台实例。"""
+    """换 IP 执行期间不接受并发的写操作：省得两边同时动同一台实例。"""
 
     @wraps(handler)
     def guarded(*args, **kwargs):
         with eip.shared() as allowed:
             if not allowed:
-                raise HTTPException(status_code=409, detail="正在更换 EIP，请稍后重试")
+                raise HTTPException(status_code=409, detail="正在更换 IP，请稍后重试")
             return handler(*args, **kwargs)
 
     return guarded
@@ -586,13 +586,13 @@ def _eip_guard(handler):
 
 def _check_eip_server(server_id: int, *, include_cleanup: bool = False) -> None:
     if server_id in eip.pending_ids(critical=not include_cleanup):
-        raise HTTPException(status_code=409, detail="此实例正在更换 EIP 或清理 EIP")
+        raise HTTPException(status_code=409, detail="此实例正在更换 IP 或清理 IP")
 
 
 def _check_eip_group(group: dict[str, Any] | None, members: list[int] | None = None) -> None:
     blocked = eip.pending_ids(critical=True)
     if eip.group_pending(group, blocked) or blocked.intersection(members or []):
-        raise HTTPException(status_code=409, detail="组内有实例正在更换 EIP")
+        raise HTTPException(status_code=409, detail="组内有实例正在更换 IP")
 
 
 def _check_eip_dns(row: dict[str, Any] | None, kind: str = "", target_id: int = 0) -> None:
@@ -601,7 +601,7 @@ def _check_eip_dns(row: dict[str, Any] | None, kind: str = "", target_id: int = 
     if eip.target_pending(kind, target_id, blocked) or eip.target_pending(
         str(saved.get("target_kind") or ""), int(saved.get("target_id") or 0), blocked,
     ):
-        raise HTTPException(status_code=409, detail="域名关联的实例正在更换 EIP")
+        raise HTTPException(status_code=409, detail="域名关联的实例正在更换 IP")
 
 
 def _managed_map() -> dict[int, dict[str, Any]]:
@@ -715,7 +715,7 @@ def server_summary(
         "billing": billing.summary_of(server),
         # 绑定的 DNS 域名（可能有多条，用顿号连起来）；空串表示这台机器没占任何记录
         "dns_record": "、".join((dns_map or {}).get(int(server.get("id") or 0), [])),
-        # 更换 EIP 的最近一条任务：pending 时卡片禁用启停，old_kept 时给出「退回/释放」入口
+        # 更换 IP 的最近一条任务：pending 时卡片禁用启停，old_kept 时给出「退回/释放」入口
         "eip": (eip_states or {}).get(
             (str(server.get("instance_id") or ""), str(server.get("region_id") or ""))
         ),
@@ -984,7 +984,7 @@ def register(app: FastAPI) -> None:
         require_csrf(request)
         server_id = int(payload.get("id") or 0)
         if server_id in eip.pending_ids():
-            # 换 EIP 期间改这三项会让任务认不出实例，直接拒绝，其余字段照常可改
+            # 换 IP 期间改这三项会让任务认不出实例，直接拒绝，其余字段照常可改
             current = repo.get_server(server_id) or {}
             access_key_id = str(payload.get("access_key_id") or "").strip() or current.get("access_key_id")
             if access_key_id != current.get("access_key_id") or any(
@@ -1046,7 +1046,7 @@ def register(app: FastAPI) -> None:
     def server_samples(server_id: int, hours: int = 72, user: str = Depends(require_admin)):  # noqa: ANN202, ARG001
         return {"items": repo.list_samples(server_id, max(1, min(hours, 720)))}
 
-    # -- 更换 EIP -------------------------------------------------------
+    # -- 更换 IP -------------------------------------------------------
     # 预览只打一次阿里云接口、自己吞超时，所以永远 200：前端据 problem 字段提示重试，
     # 不再靠 HTTP 502 报错（经 Cloudflare 隧道时 502 会让弹窗整个失败）。
     @app.get("/api/v1/servers/{server_id}/replace-eip")

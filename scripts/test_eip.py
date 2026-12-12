@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""EIP 切换、恢复、互斥和 VPC/DDNS 请求测试。无需云端凭据。"""
+"""IP 切换、恢复、互斥和 VPC/DDNS 请求测试。无需云端凭据。"""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ os.environ["CDT_DATA_DIR"] = _TMP.name
 os.environ["CDT_DRY_RUN"] = "1"
 os.environ["CDT_MOCK_OP_DELAY"] = "0"
 
-from app import aliyun, balance, db, ddns, dns, eip, repo, settings, shift  # noqa: E402
+from app import aliyun, balance, db, ddns, dns, eip, messages, repo, settings, shift  # noqa: E402
 
 db.init_db()
 
@@ -190,13 +190,13 @@ class EIPReplacement(unittest.TestCase):
         self.assertEqual(plan["fields"]["公网计费"], "按流量")
         self.assertEqual(plan["fields"]["共享带宽包"], "未加入")
         self.assertEqual(plan["confirmation"], self.reviewed)
-        with self.assertRaisesRegex(ValueError, "确认当前 EIP 配置"):
+        with self.assertRaisesRegex(ValueError, "确认当前 IP 配置"):
             eip.enqueue(self.server_id, uuid.uuid4().hex, self.old.public_ip)
         package_id = self.prepare_package()
         shared = eip.preview(self.server_id, force=True)
         self.assertEqual(shared["bandwidth_package_id"], package_id)
         self.assertEqual(shared["fields"]["共享带宽峰值"], "2000 Mbps")
-        self.assertEqual(shared["fields"]["EIP 独立带宽"], "200 Mbps")
+        self.assertEqual(shared["fields"]["IP 独立带宽"], "200 Mbps")
         self.assertEqual(shared["confirmation"], self.reviewed)
         # 预览只打一次阿里云接口：连带宽包详情都不查，包级计费不显示也不影响确认值
         with patch.object(
@@ -231,7 +231,7 @@ class EIPReplacement(unittest.TestCase):
         with patch.object(aliyun, "describe_eip_address", side_effect=slow):
             result = eip.preview(self.server_id, force=True)
         self.assertEqual(calls, [eip.PREVIEW_TIMEOUT])
-        self.assertIn("查询 EIP 配置失败", result["problem"])
+        self.assertIn("查询 IP 配置失败", result["problem"])
         self.assertEqual(result["confirmation"], "")
         self.assertEqual(result["fields"], {})
 
@@ -317,7 +317,7 @@ class EIPReplacement(unittest.TestCase):
         self.assertEqual(aliyun.describe_eip(self.account, allocation_id=self.old.eip_id)["BandwidthPackageId"], package_id)
 
     def test_shared_package_billing_change_keeps_confirmation_valid(self):
-        """确认值只覆盖「实例 + AK + 当前 EIP」，带宽包实时状态不进确认值。
+        """确认值只覆盖「实例 + AK + 当前 IP」，带宽包实时状态不进确认值。
 
         预览为了快不查带宽包详情，如果确认值里掺了包级计费，执行时重算必然对不上，
         用户会永远看到「配置已变化」。
@@ -327,7 +327,7 @@ class EIPReplacement(unittest.TestCase):
         aliyun._mock_eips(self.account)[self.old.eip_id]["_package_charge_type"] = "PayByBandwidth"
         self.assertTrue(eip.process_one())
         self.assertFalse(self.current()["pending"])
-        # 换完的新 EIP 仍在原共享带宽包里
+        # 换完的新 IP 仍在原共享带宽包里
         new = aliyun.get_instance(self.account)
         self.assertNotEqual(new.eip_id, self.old.eip_id)
         self.assertEqual(
@@ -335,7 +335,7 @@ class EIPReplacement(unittest.TestCase):
         )
 
     def test_changed_eip_bandwidth_requires_new_confirmation(self):
-        """EIP 自己的带宽变了就必须重新确认，否则会按新带宽的价钱换。"""
+        """IP 自己的带宽变了就必须重新确认，否则会按新带宽的价钱换。"""
         self.prepare_package()
         self.submit()
         aliyun._mock_eips(self.account)[self.old.eip_id]["Bandwidth"] = "500"
@@ -438,7 +438,7 @@ class EIPReplacement(unittest.TestCase):
         aliyun._mock_eips(self.account)[self.old.eip_id]["Bandwidth"] = "400"
         with patch.object(aliyun, "allocate_eip") as allocate:
             eip.process_one()
-        self.assertIn("EIP 配置已变化", self.current()["event"]["detail"])
+        self.assertIn("IP 配置已变化", self.current()["event"]["detail"])
         allocate.assert_not_called()
         self.assert_old_intact()
 
@@ -454,7 +454,7 @@ class EIPReplacement(unittest.TestCase):
         with patch.object(aliyun, "allocate_eip", side_effect=allocate), patch.object(aliyun, "unassociate_eip") as detach:
             eip.process_one()
         detach.assert_not_called()
-        self.assertIn("旧 EIP 配置已变化", self.current()["event"]["detail"])
+        self.assertIn("旧 IP 配置已变化", self.current()["event"]["detail"])
         self.assert_old_intact()
 
     def test_fixed_ip_and_explicit_allocation_rejection(self):
@@ -511,13 +511,14 @@ class EIPReplacement(unittest.TestCase):
 
         def associate(account, allocation_id, token):
             if allocation_id != self.old.eip_id:
-                raise aliyun.EIPRequestError("新 EIP 绑定被拒绝", uncertain=False)
+                raise aliyun.EIPRequestError("新 IP 绑定被拒绝", uncertain=False)
             return real_associate(account, allocation_id, token)
 
         self.enterContext(patch.object(aliyun, "associate_eip", side_effect=associate))
         self.submit()
         eip.process_one()
-        self.assertIn("已恢复旧 IP", self.current()["event"]["detail"])
+        detail = self.current()["event"]["detail"]
+        self.assertIn("已恢复旧 IP", detail, detail)
         self.assertEqual(self.current()["event"]["status"], "error")
         self.assert_old_intact()
 
@@ -574,7 +575,7 @@ class EIPReplacement(unittest.TestCase):
         self.assertIn(f"DDNS 更新失败 {names[0]}：无法读取 A 记录", steps)
         self.assertIn(f"DDNS 更新失败 {names[1]}：写入未确认", steps)
         self.assertIn(f"已更新 DNS {names[2]}", steps)
-        self.assertIn("旧 EIP 已释放", steps)
+        self.assertIn("旧 IP 已释放", steps)
         sent.assert_called_once()
         self.assertIn("DDNS 更新失败", sent.call_args.args[2])
         for name in names[:2]:
@@ -722,8 +723,8 @@ class EIPReplacement(unittest.TestCase):
         repo.delete_keepalive(keepalive)
         self.assertEqual(dns.reconcile(repo.get_settings(), force=True), [])
         group = {"id": 1, "members": [{"server_id": other_id}, {"server_id": self.server_id}]}
-        self.assertIn("更换 EIP", shift.engine.reconcile_group(group, {}, now, now.timestamp())["skipped"])
-        self.assertIn("更换 EIP", balance._reconcile(group, {}, now.timestamp())["skipped"])
+        self.assertIn("更换 IP", shift.engine.reconcile_group(group, {}, now, now.timestamp())["skipped"])
+        self.assertIn("更换 IP", balance._reconcile(group, {}, now.timestamp())["skipped"])
         with patch.object(aliyun, "allocate_eip", side_effect=allocate):
             self.assertTrue(eip.process_one())
 
@@ -748,7 +749,7 @@ class KeepOldFlow(unittest.TestCase):
         self.assertTrue(result["old_kept"])
         self.assertTrue(result["can_rollback"])
         self.assertTrue(result["can_release_old"])
-        # 实例已经在新 IP 上，旧 EIP 还挂在账号里但没绑定
+        # 实例已经在新 IP 上，旧 IP 还挂在账号里但没绑定
         info = aliyun.get_instance(self.account)
         self.assertEqual(info.public_ip, result["new_ip"])
         old = aliyun.describe_eip(self.account, allocation_id=self.old.eip_id)
@@ -768,14 +769,16 @@ class KeepOldFlow(unittest.TestCase):
         self.assertFalse(result["pending"])
         self.assertFalse(result["old_kept"])
         self.assertFalse(result["can_rollback"])
-        # 回到旧 IP，新 EIP 被释放
+        # 回到旧 IP，新 IP 被释放
         info = aliyun.get_instance(self.account)
         self.assertEqual(info.public_ip, self.old.public_ip)
         self.assertEqual(info.eip_id, self.old.eip_id)
         self.assertIsNone(aliyun.describe_eip(self.account, allocation_id=new_id))
         self.assertEqual(repo.get_dns_record("live.example.com")["last_ip"], self.old.public_ip)
         self.assertEqual(repo.get_server(self.server_id)["public_ip"], self.old.public_ip)
-        self.assertIn("已退回旧 IP", result["event"]["detail"])
+        self.assertIn("已回退旧 IP", result["event"]["detail"])
+        # 事件标题与通知标题同源：IP 回退成功，不再写「已退回旧 IP」
+        self.assertTrue(result["event"]["title"].startswith("IP 回退成功"))
         self.assertEqual(swapped["new_ip"], new_id and swapped["new_ip"])
 
     def test_release_old_after_keep(self):
@@ -788,6 +791,7 @@ class KeepOldFlow(unittest.TestCase):
         self.assertIsNone(aliyun.describe_eip(self.account, allocation_id=self.old.eip_id))
         self.assertEqual(aliyun.get_instance(self.account).public_ip, new_ip)
         self.assertIn("已释放旧 IP", done["event"]["detail"])
+        self.assertTrue(done["event"]["title"].startswith("IP 释放成功"))
 
     def test_release_old_frees_shared_package_member(self):
         package_id = EIPReplacement.prepare_package(self)
@@ -800,12 +804,45 @@ class KeepOldFlow(unittest.TestCase):
         members = (package or {}).get("PublicIpAddresses", {}).get("PublicIpAddresse") or []
         self.assertFalse([m for m in members if m.get("IpInstanceId") == self.old.eip_id])
 
+    def test_dns_is_updated_even_when_instance_is_stopped(self):
+        """实例停着也要把解析改到新 IP：DDNS 跟的是公网 IP，不是开机状态。"""
+        self.bind("live.example.com")
+        aliyun._mock_set(self.account, status="Stopped", stopped_mode="")
+        repo.update_server_runtime(self.server_id, status="Stopped", public_ip=self.old.public_ip)
+        self.submit()
+        result = self.drain()
+        self.assertFalse(result["pending"])
+        self.assertEqual(
+            repo.get_dns_record("live.example.com")["last_ip"], result["new_ip"],
+        )
+
+    def test_event_and_notification_titles_are_unified(self):
+        """事件标题和通知标题同一个来源：IP 更换成功 / 回退成功 / 释放成功。"""
+        self.assertEqual(eip._event_title({"data": {}}, True), "IP 更换成功")
+        self.assertEqual(eip._event_title({"data": {}}, False), "IP 更换失败")
+        self.assertEqual(eip._event_title({"data": {"action": "rollback"}}, True), "IP 回退成功")
+        self.assertEqual(eip._event_title({"data": {"action": "rollback"}}, False), "IP 回退失败")
+        self.assertEqual(eip._event_title({"data": {"action": "release"}}, True), "IP 释放成功")
+
+        note = messages.eip_replace(
+            "IP 更换成功", "测试机", instance_id="i-test", region_id="cn-hongkong",
+            from_ip="1.1.1.1", to_ip="2.2.2.2", ddns="✅ 已同步 1 个域名",
+            old_state="已保留（可回退）",
+        )
+        self.assertEqual(note.title, "CDT IP 更换成功报告（实例：测试机）")
+        self.assertIn("🌐", note.text)
+        self.assertIn("1.1.1.1 → 2.2.2.2", note.text)
+        self.assertIn("┃ 📦 实例：", note.text)
+        self.assertIn("┃ 📍 地域：中国香港", note.text)
+        self.assertIn("┃ ☁️ DDNS：✅ 已同步 1 个域名", note.text)
+        self.assertIn("━━━", note.text)
+
     def test_actions_need_a_kept_old_ip(self):
         self.submit()
         self.drain()
-        with self.assertRaisesRegex(ValueError, "旧 EIP 已释放"):
+        with self.assertRaisesRegex(ValueError, "旧 IP 已释放"):
             eip.request_rollback(self.server_id)
-        with self.assertRaisesRegex(ValueError, "旧 EIP 已释放"):
+        with self.assertRaisesRegex(ValueError, "旧 IP 已释放"):
             eip.request_release_old(self.server_id)
 
     def test_summaries_returns_latest_state_and_skips_broken_rows(self):

@@ -1,8 +1,8 @@
-"""更换 ECS 普通 EIP。落库后才发写请求，重启时按已确认的提交点恢复。
+"""更换 ECS 普通 IP。落库后才发写请求，重启时按已确认的提交点恢复。
 
 两条路径的时间预算是分开的：
 - 预览（preview）只打一次阿里云接口，单次 6s、总预算 8s，失败返回 problem 而不是抛错。
-  原来串行调「实例 + EIP + 带宽包」三次，最坏拖到几十秒，经 Cloudflare 隧道会被掐成 502。
+  原来串行调「实例 + IP + 带宽包」三次，最坏拖到几十秒，经 Cloudflare 隧道会被掐成 502。
 - 执行（_switch）走完整状态机，允许慢，因为它是后台线程，不占 HTTP 请求。
 """
 
@@ -36,7 +36,7 @@ WAKE = threading.Event()
 _preview_cache: dict[int, tuple[float, dict[str, Any]]] = {}
 _preview_lock = threading.Lock()
 
-# 保留巡检、换班加速、均衡加速之间原有的并发。只有 EIP 执行时独占。
+# 保留巡检、换班加速、均衡加速之间原有的并发。只有 IP 执行时独占。
 _gate = threading.Lock()
 _readers = 0
 _exclusive = False
@@ -84,7 +84,7 @@ def _public(job: dict[str, Any]) -> dict[str, Any]:
         "dry_run": bool(data.get("dry_run")),
         # 本次任务选的是「换完保留旧 IP」还是「换完释放旧 IP」
         "keep_old": bool(data.get("keep_old")),
-        # 旧 EIP 现在是否还挂在账号里（换完保留、且没被退回或手动释放）
+        # 旧 IP 现在是否还挂在账号里（换完保留、且没被回退或手动释放）
         "old_kept": kept,
         "can_rollback": kept and bool(data.get("new_id")),
         "can_release_old": kept and bool(data.get("old_id")),
@@ -175,7 +175,7 @@ def enqueue(
     try:
         request_id = uuid.UUID(request_id).hex
     except (ValueError, AttributeError):
-        raise ValueError("更换 EIP 请求标识无效") from None
+        raise ValueError("更换 IP 请求标识无效") from None
     if expected_ip and not ddns.is_public_ipv4(expected_ip):
         raise ValueError("待更换的公网 IP 无效")
     conn = db.connect()
@@ -188,7 +188,7 @@ def enqueue(
             raise ValueError("请先填写 ECS 实例 ID")
         row = db.query_one("SELECT * FROM eip_replacements WHERE request_id=?", (request_id,))
         if row is not None and row["server_id"] != server_id:
-            raise ValueError("更换 EIP 请求标识已用于另一台实例")
+            raise ValueError("更换 IP 请求标识已用于另一台实例")
         if row is None:
             row = db.query_one(
                 "SELECT e.* FROM eip_replacements e JOIN servers s ON s.id=e.server_id "
@@ -199,16 +199,16 @@ def enqueue(
             if not expected_ip or len(confirmation) != 64 or any(
                 char not in "0123456789abcdef" for char in confirmation
             ):
-                raise ValueError("请刷新页面，从「更换 EIP」查询并确认当前 EIP 配置")
+                raise ValueError("请刷新页面，从「更换 IP」查询并确认当前 IP 配置")
             event_id = repo.add_event(
-                KIND, messages.ev("更换 EIP 进行中", messages.obj_server(server["label"])),
+                KIND, messages.ev("更换 IP 进行中", messages.obj_server(server["label"])),
                 "等待执行", server_id=server_id, status="running",
             )
             data = {
                 "label": server["label"], "instance_id": server["instance_id"],
                 "region_id": server["region_id"], "expected_ip": expected_ip, "dry_run": settings.DRY_RUN,
                 "confirmation": confirmation, "access_key_hash": _access_key_hash(server),
-                # 换完怎么处理旧 EIP：False = 立即释放（默认，省钱），True = 先留着当退路
+                # 换完怎么处理旧 IP：False = 立即释放（默认，省钱），True = 先留着当退路
                 "keep_old": bool(keep_old),
             }
             db.execute(
@@ -251,18 +251,73 @@ def _warnings(data: dict[str, Any]) -> str:
     return " / ".join(filter(None, (data.get("dns_warning"), data.get("warning"))))
 
 
-def _notify(job: dict[str, Any], title: str, detail: str, config: dict[str, str]) -> None:
-    if not job["data"]["dry_run"]:
-        note = messages.eip_replace(title, job["data"]["label"], detail)
-        notify.note_notify(job["event_id"], notify.send_all(config, note))
+def _ddns_text(data: dict[str, Any]) -> str:
+    # 只看这一轮真正写过的域名：attempted 是上一轮遗留的快照，拿它计数会把
+    # 「释放旧 IP」这种不动解析的收尾也写成「已同步 N 个域名」。
+    outcomes = data.get("dns_outcomes") or {}
+    if not outcomes:
+        return ""
+    failed = [name for name, error in outcomes.items() if error]
+    if failed:
+        return f"❌ {len(failed)} 条更新失败"
+    return f"✅ 已同步 {len(outcomes)} 个域名"
+
+
+def _event_title(job: dict[str, Any], success: bool) -> str:
+    """事件与通知共用的标题：IP 更换成功 / IP 回退成功 / IP 释放成功……
+
+    以前失败一律写「更换 IP 失败」、回退成功写「已回退旧 IP」，同一件事在事件列表
+    和通知里是两套说法。现在按动作 + 结果拼，两边一字不差；对外只说「IP」，不写 IP。
+    """
+    action = str(job["data"].get("action") or "")
+    if action == "rollback":
+        return "IP 回退成功" if success else "IP 回退失败"
+    if action == "release":
+        return "IP 释放成功" if success else "IP 释放失败"
+    return "IP 更换成功" if success else "IP 更换失败"
+
+
+def _notify(
+    job: dict[str, Any], title: str, detail: str, config: dict[str, str], *, success: bool = True,
+) -> None:
+    data = job["data"]
+    if data["dry_run"]:
+        return
+    action = str(data.get("action") or "")
+    if action == "rollback":
+        # 回退是「新 IP → 旧 IP」，箭头方向跟普通更换相反
+        from_ip, to_ip = str(data.get("new_ip") or ""), str(data.get("old_ip") or "")
+    elif action == "release":
+        from_ip, to_ip = "", ""
+    else:
+        from_ip, to_ip = str(data.get("old_ip") or ""), str(data.get("new_ip") or "")
+    note = messages.eip_replace(
+        title,
+        str(data.get("label") or ""),
+        success=success,
+        instance_id=str(data.get("instance_id") or ""),
+        region_id=str(data.get("region_id") or ""),
+        from_ip=from_ip,
+        to_ip=to_ip,
+        ddns=_ddns_text(data),
+        # 只有普通更换要交代旧 IP 的下场；回退 / 释放的标题已经说明了
+        old_state=(
+            "已保留（可回退）" if data.get("old_kept") else "已释放"
+        ) if not action else "",
+        reason=str(data.get("reason") or detail) if not success else "",
+        warning=_warnings(data),
+    )
+    notify.note_notify(job["event_id"], notify.send_all(config, note))
 
 
 def _finish(job: dict[str, Any], config: dict[str, str], *, success: bool, stage: str = "finished") -> None:
     data = job["data"]
-    # 退回 / 释放这类收尾动作自己带标题，别一律写成「EIP 已更换」
-    title = (data.get("title") if success else "") or ("EIP 已更换" if success else "更换 EIP 失败")
+    title = _event_title(job, success)
     warning = _warnings(data)
-    detail = " / ".join(filter(None, (_summary(data), data.get("reason"), warning)))
+    # DDNS 结果同时进事件概览：光写在进度里，事件列表那行看不出解析到底改没改
+    detail = " / ".join(
+        filter(None, (_summary(data), data.get("reason"), _ddns_text(data), warning))
+    )
     conn = db.connect()
     conn.execute("BEGIN IMMEDIATE")
     try:
@@ -278,7 +333,7 @@ def _finish(job: dict[str, Any], config: dict[str, str], *, success: bool, stage
         raise
     with _preview_lock:
         _preview_cache.pop(int(job["server_id"]), None)
-    _notify(job, title, detail, config)
+    _notify(job, title, detail, config, success=success)
 
 
 def _error(exc: Exception, config: dict[str, str]) -> str:
@@ -292,7 +347,7 @@ def _defer(job: dict[str, Any], config: dict[str, str], warning: str, *, seconds
     _step(job, warning)
     repo.update_event(job["event_id"], level="warning")
     if first:
-        _notify(job, "更换 EIP 等待恢复", warning, config)
+        _notify(job, "IP 更换等待恢复", warning, config, success=False)
 
 
 def _wait(label: str, check):
@@ -341,14 +396,14 @@ def _profile(row: dict) -> dict[str, str]:
             "DeletionProtection", "ServiceManaged", "HasReservationData", "SecondLimited", "HDMonitorStatus",
         ))
     ):
-        raise ValueError("当前 EIP 含有二级限速、保护或其他高级配置，暂不支持更换")
+        raise ValueError("当前 IP 含有二级限速、保护或其他高级配置，暂不支持更换")
     if row.get("ChargeType") != "PostPaid" or row.get("InternetChargeType") != "PayByTraffic":
-        raise ValueError("仅支持后付费、按流量计费的 EIP")
+        raise ValueError("仅支持后付费、按流量计费的 IP")
     bandwidth_field = "EipBandwidth" if row.get("BandwidthPackageId") else "Bandwidth"
     bandwidth = str(row.get(bandwidth_field) or "")
     isp = str(row.get("ISP") or "")
     if not bandwidth.isdecimal() or int(bandwidth) <= 0 or not isp:
-        raise ValueError("无法确认 EIP 的独立带宽或线路类型")
+        raise ValueError("无法确认 IP 的独立带宽或线路类型")
     profile = {
         "Bandwidth": bandwidth, "ISP": isp, "Netmode": "public",
         "InstanceChargeType": "PostPaid", "InternetChargeType": "PayByTraffic",
@@ -378,7 +433,7 @@ def _bandwidth_package(account: dict, row: dict) -> dict | None:
     if not package or package.get("Status") != "Available" or not member or (
         member.get("BandwidthPackageIpRelationStatus") != "BINDED"
     ):
-        raise ValueError("共享带宽包或 EIP 的入包状态尚未就绪")
+        raise ValueError("共享带宽包或 IP 的入包状态尚未就绪")
     if (
         package.get("BizType") not in (None, "", "Default")
         or package.get("BusinessStatus") not in (None, "", "Normal")
@@ -388,16 +443,16 @@ def _bandwidth_package(account: dict, row: dict) -> dict | None:
     ):
         raise ValueError("无法确认共享带宽包的地域、线路或计费配置")
     if member.get("CommonBandwidthPackageIpBandwidth"):
-        raise ValueError("当前 EIP 启用了共享带宽包二级限速，暂不支持更换")
+        raise ValueError("当前 IP 启用了共享带宽包二级限速，暂不支持更换")
     return package
 
 
 def _current_eip(account: dict, info: aliyun.InstanceInfo) -> dict:
     if not info.eip_id or not info.eip_detachable or not ddns.is_public_ipv4(info.public_ip):
-        raise ValueError("当前 ECS 未绑定可解绑的普通 EIP，固定公网 IP 暂不支持")
+        raise ValueError("当前 ECS 未绑定可解绑的普通 IP，固定公网 IP 暂不支持")
     old = _described(account, info.eip_id)
     if old is None or not _bound(old, account) or old.get("IpAddress") != info.public_ip:
-        raise ValueError("ECS 与 VPC 的 EIP 绑定状态不一致")
+        raise ValueError("ECS 与 VPC 的 IP 绑定状态不一致")
     return old
 
 
@@ -409,7 +464,7 @@ def _ensure_ready(account: dict, info: aliyun.InstanceInfo) -> None:
         ))
         for server_id in _instance_ids(account)
     ):
-        raise ValueError("实例正在启停、换班或均衡，请待状态稳定后再更换 EIP")
+        raise ValueError("实例正在启停、换班或均衡，请待状态稳定后再更换 IP")
     if info.status not in ("Running", "Stopped"):
         raise ValueError("实例状态尚未稳定，请稍后再试")
 
@@ -428,7 +483,7 @@ def _preview_fields(account: dict, old: dict, package: dict | None = None) -> di
         "PayBy95": "增强型 95 计费", "PayByDominantTraffic": "按主流量",
     }
     fields = {
-        "EIP 资源 ID": str(old["AllocationId"]),
+        "IP 资源 ID": str(old["AllocationId"]),
         "地域": account["region_id"],
         "峰值带宽": f"{bandwidth} Mbps" if bandwidth else "未返回",
         "线路": str(old.get("ISP") or "未返回"),
@@ -444,7 +499,7 @@ def _preview_fields(account: dict, old: dict, package: dict | None = None) -> di
     if package_id and package_bandwidth:
         fields["共享带宽峰值"] = f"{package_bandwidth} Mbps"
     if package_id and old.get("EipBandwidth"):
-        fields["EIP 独立带宽"] = f"{old['EipBandwidth']} Mbps"
+        fields["IP 独立带宽"] = f"{old['EipBandwidth']} Mbps"
     if package:
         fields["共享带宽包付费方式"] = display(package.get("InstanceChargeType"), charge_labels)
         fields["共享带宽包计费"] = display(package.get("InternetChargeType"), internet_labels)
@@ -459,9 +514,9 @@ def _preview_fields(account: dict, old: dict, package: dict | None = None) -> di
 
 
 def _confirmation(account: dict, old: dict, profile: dict[str, str]) -> str:
-    """确认值只覆盖「实例 + AK + 当前 EIP 的配置」，不掺共享带宽包的实时状态。
+    """确认值只覆盖「实例 + AK + 当前 IP 的配置」，不掺共享带宽包的实时状态。
 
-    预览与执行必须用同一份口径：预览为了快只查一次 EIP，查不到包级详情；
+    预览与执行必须用同一份口径：预览为了快只查一次 IP，查不到包级详情；
     如果确认值里包含包信息，执行时重算就会对不上，永远提示「配置已变化」。
     """
     data = {
@@ -476,7 +531,7 @@ def preview(server_id: int, *, force: bool = False) -> dict[str, Any]:
     """只读预览：整段只打一次阿里云接口，任何失败都写进 problem，不抛错。
 
     慢查询经 Cloudflare 隧道会被掐成 502（源站没来得及应答），所以这里刻意：
-    ① 不查实例状态、不查带宽包详情，只用面板库里的状态和 EIP 自带字段；
+    ① 不查实例状态、不查带宽包详情，只用面板库里的状态和 IP 自带字段；
     ② 单次调用 6s 超时、整段 8s 预算，超时立刻返回可读文案；
     ③ 结果缓存 60s，重复打开弹窗不重复打阿里云。
     """
@@ -506,10 +561,10 @@ def preview(server_id: int, *, force: bool = False) -> dict[str, Any]:
     try:
         old = aliyun.describe_eip_address(account, ip, timeout=PREVIEW_TIMEOUT)
         if old is None:
-            result["problem"] = "阿里云上没有查到这条 EIP，固定公网 IP 或已解绑的实例暂不支持"
+            result["problem"] = "阿里云上没有查到这条 IP，固定公网 IP 或已解绑的实例暂不支持"
             return result
         if not _bound(old, account) or str(old.get("IpAddress") or "") != ip:
-            result["problem"] = "ECS 与 EIP 的绑定状态不一致，请先点「刷新」再试"
+            result["problem"] = "ECS 与 IP 的绑定状态不一致，请先点「刷新」再试"
             return result
         # 状态用库里上次巡检读到的值：预览不为了一个状态再多打一次实例接口
         status = str(account.get("instance_status") or "")
@@ -518,7 +573,7 @@ def preview(server_id: int, *, force: bool = False) -> dict[str, Any]:
         )
         _ensure_ready(account, info)
         if server_id in pending_ids():
-            result["problem"] = "此实例正在更换 EIP 或清理 EIP"
+            result["problem"] = "此实例正在更换 IP 或清理 IP"
             return result
         profile = _profile(old)
         result["fields"] = _preview_fields(account, old)
@@ -528,7 +583,7 @@ def preview(server_id: int, *, force: bool = False) -> dict[str, Any]:
         result["problem"] = (
             "阿里云响应超时，请点「重新查询」"
             if time.monotonic() > deadline
-            else f"查询 EIP 配置失败：{aliyun.brief_error(exc)}"
+            else f"查询 IP 配置失败：{aliyun.brief_error(exc)}"
         )
     except ValueError as exc:
         result["problem"] = str(exc)
@@ -543,9 +598,6 @@ def _sync_dns(job: dict[str, Any], account: dict, config: dict[str, str]) -> Non
     if config.get("ddns_enabled") != "1":
         _step(job, "DDNS 未启用")
         return
-    if not data["sync_running"]:
-        _step(job, "实例未运行，跳过此次 DDNS 更新")
-        return
     cards = dns.books_for_cards()
     names = sorted({name for server_id in _instance_ids(account) for name in cards.get(server_id, [])})
     if not names:
@@ -553,7 +605,7 @@ def _sync_dns(job: dict[str, Any], account: dict, config: dict[str, str]) -> Non
         return
     old, new = data["old_ip"], data["new_ip"]
     outcomes = data.get("dns_outcomes", {})
-    # 落一份记录快照：退回旧 IP 时要按同一批记录把解析改回去，不能临时再猜。
+    # 落一份记录快照：回退旧 IP 时要按同一批记录把解析改回去，不能临时再猜。
     # records 存「改之前的那份记录」，attempted 存「确实动过的域名」。
     records = {item["name"]: item for item in data.get("records", [])}
     attempted = set(data.get("attempted", []))
@@ -633,10 +685,10 @@ def _wait_instance_detached(account: dict, *detaching_ids: str) -> None:
     def detached():
         current = aliyun.get_instance(account).eip_id
         if current and current not in detaching_ids:
-            raise ValueError("实例当前绑定其他 EIP")
+            raise ValueError("实例当前绑定其他 IP")
         return not current
 
-    _wait("等待 ECS 确认 EIP 解绑", detached)
+    _wait("等待 ECS 确认 IP 解绑", detached)
 
 
 def _write_and_wait(job, action, check, label: str) -> None:
@@ -655,7 +707,7 @@ def _write_and_wait(job, action, check, label: str) -> None:
 
 def _switch(job: dict[str, Any], account: dict) -> None:
     data = job["data"]
-    _step(job, "正在检查 ECS 当前绑定的 EIP")
+    _step(job, "正在检查 ECS 当前绑定的 IP")
     info = aliyun.get_instance(account)
     _ensure_ready(account, info)
     old = _current_eip(account, info)
@@ -668,39 +720,39 @@ def _switch(job: dict[str, Any], account: dict) -> None:
     package_id = str(old.get("BandwidthPackageId") or "")
     current_confirmation = _confirmation(account, old, profile)
     if not hmac.compare_digest(data.get("confirmation", ""), current_confirmation):
-        raise ValueError("EIP 配置已变化或缺少确认，请重新查询并确认")
+        raise ValueError("IP 配置已变化或缺少确认，请重新查询并确认")
     name = f"cdt-eip-{job['request_id']}"
     _save(
         job, "allocating", name=name, allocation_started=int(time.time()),
         bandwidth_package_id=package_id,
     )
-    _step(job, f"正在申请新 EIP（{profile['Bandwidth']} Mbps / {profile['ISP']} / 按流量计费）")
+    _step(job, f"正在申请新 IP（{profile['Bandwidth']} Mbps / {profile['ISP']} / 按流量计费）")
     try:
         new_id = aliyun.allocate_eip(account, profile, name, job["request_id"])
     except aliyun.EIPRequestError as exc:
         if not exc.uncertain:
             _save(job, allocation_rejected=True)
-            raise ValueError(f"申请新 EIP 被拒绝：{aliyun.brief_error(exc)}") from exc
+            raise ValueError(f"申请新 IP 被拒绝：{aliyun.brief_error(exc)}") from exc
         _step(job, "申请请求结果未知，按本次资源名称查询")
-        found = _wait("查询新申请的 EIP", lambda: aliyun.describe_eip(account, name=name))
+        found = _wait("查询新申请的 IP", lambda: aliyun.describe_eip(account, name=name))
         new_id = str(found.get("AllocationId") or "")
     # 先落 ID，任何后续检查失败也能定位并清理新资源。
     if not new_id or new_id == old_id:
-        raise ValueError("申请接口返回的 EIP ID 无法确认")
+        raise ValueError("申请接口返回的 IP ID 无法确认")
     _save(job, "switching", new_id=new_id)
 
     def available():
         row = _described(account, new_id)
         return row if _free(row) else None
 
-    new = _wait("确认新 EIP 可用", available)
+    new = _wait("确认新 IP 可用", available)
     new_ip = str(new.get("IpAddress") or "")
     _save(job, new_ip=new_ip)
     new_profile = _profile(new)
     if (not ddns.is_public_ipv4(new_ip) or new_ip == old_ip or new.get("Name") != name
             or new.get("BandwidthPackageId") or any(new_profile.get(key) != value for key, value in profile.items())):
-        raise ValueError("新 EIP 的地址或配置与申请条件不一致")
-    _step(job, f"已核对新 EIP {new_ip}（{new_id}）的配置")
+        raise ValueError("新 IP 的地址或配置与申请条件不一致")
+    _step(job, f"已核对新 IP {new_ip}（{new_id}）的配置")
 
     if package_id:
         def joined():
@@ -713,42 +765,42 @@ def _switch(job: dict[str, Any], account: dict) -> None:
             )
 
         _save(job, pending="package_join", pending_since=int(time.time()))
-        _step(job, f"正在将新 EIP 加入原共享带宽包 {package_id}")
+        _step(job, f"正在将新 IP 加入原共享带宽包 {package_id}")
         _write_and_wait(
             job, lambda: aliyun.add_bandwidth_package_ip(
                 account, package_id, new_id, job["request_id"] + "-join-package",
             ),
-            joined, "将新 EIP 加入共享带宽包",
+            joined, "将新 IP 加入共享带宽包",
         )
         _save(job, pending="")
         joined_eip = _described(account, new_id)
         if not _free(joined_eip) or joined_eip.get("BandwidthPackageId") != package_id:
-            raise ValueError("无法确认新 EIP 的入包状态")
+            raise ValueError("无法确认新 IP 的入包状态")
         joined_profile = _profile(joined_eip)
         if any(joined_profile.get(key) != value for key, value in profile.items()):
-            raise ValueError("新 EIP 入包后的配置与申请条件不一致")
-        _step(job, f"已确认新 EIP 加入原共享带宽包 {package_id}")
+            raise ValueError("新 IP 入包后的配置与申请条件不一致")
+        _step(job, f"已确认新 IP 加入原共享带宽包 {package_id}")
 
     current_old = _described(account, old_id)
     if current_old is None or not _bound(current_old, account):
-        raise ValueError("旧 EIP 的绑定状态已发生变化")
+        raise ValueError("旧 IP 的绑定状态已发生变化")
     if _confirmation(
         account, current_old, _profile(current_old),
     ) != current_confirmation:
-        raise ValueError("旧 EIP 配置已变化，请重新查询并确认")
+        raise ValueError("旧 IP 配置已变化，请重新查询并确认")
     _save(job, cut_started=True, pending="detach", pending_since=int(time.time()))
-    _step(job, f"等待旧 EIP {old_ip} 解绑")
+    _step(job, f"等待旧 IP {old_ip} 解绑")
     _write_and_wait(
         job, lambda: aliyun.unassociate_eip(account, old_id, job["request_id"] + "-detach"),
-        lambda: _free(_described(account, old_id)), "解绑旧 EIP",
+        lambda: _free(_described(account, old_id)), "解绑旧 IP",
     )
     _save(job, pending="")
     _wait_instance_detached(account, old_id)
     _save(job, pending="attach", pending_since=int(time.time()))
-    _step(job, f"旧 EIP 已解绑，等待新 EIP {new_ip} 绑定")
+    _step(job, f"旧 IP 已解绑，等待新 IP {new_ip} 绑定")
     _write_and_wait(
         job, lambda: aliyun.associate_eip(account, new_id, job["request_id"] + "-attach"),
-        lambda: _bound(_described(account, new_id), account), "绑定新 EIP",
+        lambda: _bound(_described(account, new_id), account), "绑定新 IP",
     )
     _save(job, pending="")
     info = _runtime(account, new_id, new_ip, label="等待 ECS 公网 IP 刷新")
@@ -756,9 +808,9 @@ def _switch(job: dict[str, Any], account: dict) -> None:
     if package_id:
         current_new = _described(account, new_id)
         if not _bound(current_new, account) or current_new.get("BandwidthPackageId") != package_id:
-            raise ValueError("新 EIP 已不在原共享带宽包，停止切换")
+            raise ValueError("新 IP 已不在原共享带宽包，停止切换")
         _bandwidth_package(account, current_new)
-    # 新 EIP 已确认。重启后继续更新 DDNS 和清理旧 EIP。
+    # 新 IP 已确认。重启后继续更新 DDNS 和清理旧 IP。
     _save(job, "sync_dns", sync_running=info.status == "Running", warning="")
 
 
@@ -767,7 +819,7 @@ def _release(account: dict, allocation_id: str) -> None:
     if row is None:
         return
     if row.get("BandwidthPackageId"):
-        raise ValueError("安全检查未通过，EIP 仍属于共享带宽包")
+        raise ValueError("安全检查未通过，IP 仍属于共享带宽包")
     if _free(row):
         try:
             aliyun.release_eip(account, allocation_id)
@@ -775,8 +827,8 @@ def _release(account: dict, allocation_id: str) -> None:
             if not exc.uncertain and _described(account, allocation_id) is not None:
                 raise
     elif row.get("Status") != "Releasing" or row.get("InstanceId"):
-        raise ValueError("安全检查未通过，EIP 尚未处于未绑定状态")
-    _wait("确认 EIP 已释放", lambda: _described(account, allocation_id) is None)
+        raise ValueError("安全检查未通过，IP 尚未处于未绑定状态")
+    _wait("确认 IP 已释放", lambda: _described(account, allocation_id) is None)
 
 
 def _leave_package(job: dict[str, Any], account: dict, allocation_id: str, label: str) -> None:
@@ -788,7 +840,7 @@ def _leave_package(job: dict[str, Any], account: dict, allocation_id: str, label
     if row is None:
         return
     if not _free(row):
-        raise ValueError("安全检查未通过，EIP 尚未处于未绑定状态")
+        raise ValueError("安全检查未通过，IP 尚未处于未绑定状态")
     current = row.get("BandwidthPackageId")
     if current and current != package_id:
         raise ValueError(f"{label}已加入其他共享带宽包，无法自动清理")
@@ -796,7 +848,7 @@ def _leave_package(job: dict[str, Any], account: dict, allocation_id: str, label
     member = _package_member(package, allocation_id)
     if not current and member is None:
         if data.get("pending") == "package_join" and time.time() - data["pending_since"] < AMBIGUOUS_TIMEOUT:
-            raise ValueError("等待新 EIP 的入包请求状态稳定")
+            raise ValueError("等待新 IP 的入包请求状态稳定")
         return
     if not current or member is None or (
         member.get("BandwidthPackageIpRelationStatus") != "BINDED" or package.get("Status") != "Available"
@@ -828,12 +880,12 @@ def _rollback(job: dict[str, Any], account: dict, config: dict[str, str]) -> Non
         found = aliyun.describe_eip(account, name=data["name"])
         if found is None:
             if time.time() - data["allocation_started"] < ALLOCATION_LOOKUP_WINDOW:
-                raise ValueError(f"正在查找可能延迟创建的 EIP（{data['name']}）")
-            _step(job, f"在观察窗口内未查到新 EIP（{data['name']}）")
+                raise ValueError(f"正在查找可能延迟创建的 IP（{data['name']}）")
+            _step(job, f"在观察窗口内未查到新 IP（{data['name']}）")
         else:
             new_id = str(found.get("AllocationId") or "")
             if not new_id or new_id == old_id:
-                raise ValueError("按操作名称查到的 EIP ID 无法确认")
+                raise ValueError("按操作名称查到的 IP ID 无法确认")
             _save(job, new_id=new_id, new_ip=str(found.get("IpAddress") or ""))
 
     if data.get("cut_started"):
@@ -842,7 +894,7 @@ def _rollback(job: dict[str, Any], account: dict, config: dict[str, str]) -> Non
         if data.get("bandwidth_package_id") and (
             not old or old.get("BandwidthPackageId") != data["bandwidth_package_id"]
         ):
-            raise ValueError("旧 EIP 的共享带宽包已变化，暂无法安全回滚")
+            raise ValueError("旧 IP 的共享带宽包已变化，暂无法安全回滚")
         pending = data.get("pending")
         if time.time() - data.get("pending_since", 0) < AMBIGUOUS_TIMEOUT and (
             (pending == "detach" and _bound(old, account)) or (pending == "attach" and _free(new))
@@ -850,21 +902,21 @@ def _rollback(job: dict[str, Any], account: dict, config: dict[str, str]) -> Non
             raise ValueError("等待上一个云端请求的状态稳定")
         if new and not _free(new):
             if not _bound(new, account):
-                raise ValueError("新 EIP 正在转换状态或已绑定其他资源")
-            _step(job, "正在解绑新 EIP，准备恢复旧 IP")
+                raise ValueError("新 IP 正在转换状态或已绑定其他资源")
+            _step(job, "正在解绑新 IP，准备恢复旧 IP")
             _write_and_wait(
                 job, lambda: aliyun.unassociate_eip(account, new_id, job["request_id"] + "-undo-new"),
-                lambda: _free(_described(account, new_id)), "回滚解绑新 EIP",
+                lambda: _free(_described(account, new_id)), "回滚解绑新 IP",
             )
         if _free(old):
             _wait_instance_detached(account, old_id, new_id)
-            _step(job, "正在重新绑定旧 EIP")
+            _step(job, "正在重新绑定旧 IP")
             _write_and_wait(
                 job, lambda: aliyun.associate_eip(account, old_id, job["request_id"] + "-undo-old"),
-                lambda: _bound(_described(account, old_id), account), "回滚绑定旧 EIP",
+                lambda: _bound(_described(account, old_id), account), "回滚绑定旧 IP",
             )
         elif not _bound(old, account):
-            raise ValueError("旧 EIP 正在转换状态、已不存在或已绑定其他资源")
+            raise ValueError("旧 IP 正在转换状态、已不存在或已绑定其他资源")
         _runtime(account, old_id, data["old_ip"], label="等待 ECS 恢复旧 IP")
         _step(job, f"已确认 ECS 恢复旧 IP {data['old_ip']}")
         for record in data.get("records", []):
@@ -886,9 +938,9 @@ def _cleanup(job: dict[str, Any], account: dict, config: dict[str, str]) -> None
     data = job["data"]
     success = job["stage"] == "cleanup_old"
     if success and data.get("keep_old"):
-        # 用户选的是「保留旧 IP」：旧 EIP 只解绑、不释放，留在账号里当退路。
-        # 它仍挂在原共享带宽包里（未绑定不占带宽），退回时直接绑回去即可。
-        _step(job, f"旧 EIP {data.get('old_ip')} 已保留（未释放），可在实例上退回或手动释放")
+        # 用户选的是「保留旧 IP」：旧 IP 只解绑、不释放，留在账号里当退路。
+        # 它仍挂在原共享带宽包里（未绑定不占带宽），回退时直接绑回去即可。
+        _step(job, f"旧 IP {data.get('old_ip')} 已保留（未释放），可在实例上回退或手动释放")
         _save(job, old_kept=True, warning="", summary=f"{data['old_ip']} → {data['new_ip']}（旧 IP 保留未释放）")
         if (repo.get_event(job["event_id"]) or {}).get("status") == "running":
             _finish(job, config, success=True)
@@ -896,7 +948,7 @@ def _cleanup(job: dict[str, Any], account: dict, config: dict[str, str]) -> None
             _save(job, "finished")
         return
     allocation_id = data["old_id" if success else "new_id"]
-    label = "旧 EIP" if success else "新 EIP"
+    label = "旧 IP" if success else "新 IP"
     event = repo.get_event(job["event_id"]) or {}
     try:
         _leave_package(job, account, allocation_id, label)
@@ -921,20 +973,20 @@ def _cleanup(job: dict[str, Any], account: dict, config: dict[str, str]) -> None
 
 
 def _kept_source(server_id: int) -> tuple[dict[str, Any], dict[str, Any]]:
-    """取最近一次「换完并保留旧 IP」的任务，作为退回/释放的起点。"""
+    """取最近一次「换完并保留旧 IP」的任务，作为回退/释放的起点。"""
     row = _latest(server_id)
     if row is None:
-        raise ValueError("这台实例还没有更换 EIP 的记录")
+        raise ValueError("这台实例还没有更换 IP 的记录")
     job = _job(row)
     if job["stage"] != "finished":
-        raise ValueError("此实例还有未完成的 EIP 任务")
+        raise ValueError("此实例还有未完成的 IP 任务")
     if not job["data"].get("old_kept"):
-        raise ValueError("旧 EIP 已释放，没有可退回或释放的旧 IP")
+        raise ValueError("旧 IP 已释放，没有可回退或释放的旧 IP")
     return job, job["data"]
 
 
 def _start_action(server_id: int, stage: str, title: str) -> dict[str, Any]:
-    """退回旧 IP / 释放旧 IP 都新起一条任务，复用原任务的 IP 与解析快照。"""
+    """回退旧 IP / 释放旧 IP 都新起一条任务，复用原任务的 IP 与解析快照。"""
     job, data = _kept_source(server_id)
     server = repo.get_server(server_id)
     if server is None:
@@ -948,6 +1000,7 @@ def _start_action(server_id: int, stage: str, title: str) -> dict[str, Any]:
         "records": data.get("records", []), "attempted": data.get("attempted", []),
         "bandwidth_package_id": data.get("bandwidth_package_id", ""),
         "source_event_id": job["event_id"], "old_kept": True,
+        "action": stage.split("_")[0],
     }
     conn = db.connect()
     conn.execute("BEGIN IMMEDIATE")
@@ -969,7 +1022,7 @@ def _start_action(server_id: int, stage: str, title: str) -> dict[str, Any]:
 
 
 def request_rollback(server_id: int) -> dict[str, Any]:
-    return _start_action(server_id, "rollback_old", "退回旧 IP 进行中")
+    return _start_action(server_id, "rollback_old", "回退旧 IP 进行中")
 
 
 def request_release_old(server_id: int) -> dict[str, Any]:
@@ -977,7 +1030,7 @@ def request_release_old(server_id: int) -> dict[str, Any]:
 
 
 def _rollback_kept(job: dict[str, Any], account: dict, config: dict[str, str]) -> None:
-    """把旧 EIP 绑回去、新 EIP 解绑，再交给 rollback_cleanup 释放新 EIP。
+    """把旧 IP 绑回去、新 IP 解绑，再交给 rollback_cleanup 释放新 IP。
 
     每一步都先看云端现状再动手，所以中断后重跑不会重复解绑/绑定。
     """
@@ -985,43 +1038,51 @@ def _rollback_kept(job: dict[str, Any], account: dict, config: dict[str, str]) -
     old_id, old_ip = data.get("old_id"), data.get("old_ip")
     new_id, new_ip = data.get("new_id"), data.get("new_ip")
     if not old_id or not new_id:
-        raise ValueError("缺少旧 IP 或新 IP 的记录，无法退回")
+        raise ValueError("缺少旧 IP 或新 IP 的记录，无法回退")
     old = _described(account, old_id)
     if old is None:
-        raise ValueError("旧 EIP 已不存在，无法退回")
+        raise ValueError("旧 IP 已不存在，无法回退")
     if not _bound(old, account):
         if not _free(old):
-            raise ValueError("旧 EIP 已被其他资源占用，无法退回")
+            raise ValueError("旧 IP 已被其他资源占用，无法回退")
         new = _described(account, new_id)
         if new is None or not _bound(new, account):
-            raise ValueError("新 EIP 当前未绑定到这台实例，退回操作已中止")
+            raise ValueError("新 IP 当前未绑定到这台实例，回退操作已中止")
         _save(job, pending="detach", pending_since=int(time.time()))
-        _step(job, f"正在解绑新 EIP {new_ip}")
+        _step(job, f"正在解绑新 IP {new_ip}")
         _write_and_wait(
             job, lambda: aliyun.unassociate_eip(account, new_id, job["request_id"] + "-undo-new"),
-            lambda: _free(_described(account, new_id)), "解绑新 EIP",
+            lambda: _free(_described(account, new_id)), "解绑新 IP",
         )
         _save(job, pending="attach", pending_since=int(time.time()))
         _wait_instance_detached(account, new_id)
-        _step(job, f"正在重新绑定旧 EIP {old_ip}")
+        _step(job, f"正在重新绑定旧 IP {old_ip}")
         _write_and_wait(
             job, lambda: aliyun.associate_eip(account, old_id, job["request_id"] + "-undo-old"),
-            lambda: _bound(_described(account, old_id), account), "重新绑定旧 EIP",
+            lambda: _bound(_described(account, old_id), account), "重新绑定旧 IP",
         )
         _save(job, pending="")
     _runtime(account, old_id, old_ip, label="等待 ECS 恢复旧 IP")
     _step(job, f"已确认 ECS 公网 IP 恢复为 {old_ip}")
+    # 回退也要在事件和通知里留下解析的去向：这一轮重新记 outcomes，
+    # 不继承上一次更换时那份（那批是「改到新 IP」的结果，跟这次方向相反）。
+    outcomes: dict[str, str] = {}
     for record in data.get("records", []):
         if record["name"] not in data.get("attempted", []):
             continue
         try:
             _move_dns(job, record, config, rollback=True)
+            outcomes[record["name"]] = ""
         except Exception as exc:  # noqa: BLE001
-            warning = f"解析恢复失败 {record['name']}：{_error(exc, config)}"
+            error = _error(exc, config)
+            outcomes[record["name"]] = error
+            warning = f"解析恢复失败 {record['name']}：{error}"
             _step(job, warning)
             _save(job, dns_warning=warning)
-    _save(job, "rollback_cleanup", summary=f"已退回旧 IP {old_ip}", title="已退回旧 IP", warning="")
-    _step(job, "正在收尾：释放本次换上的新 EIP")
+    if outcomes:
+        _save(job, dns_outcomes=outcomes)
+    _save(job, "rollback_cleanup", summary=f"已回退旧 IP {old_ip}", title="已回退旧 IP", warning="")
+    _step(job, "正在收尾：释放本次换上的新 IP")
 
 
 def _rollback_cleanup(job: dict[str, Any], account: dict, config: dict[str, str]) -> None:
@@ -1029,11 +1090,11 @@ def _rollback_cleanup(job: dict[str, Any], account: dict, config: dict[str, str]
     new_id = data.get("new_id")
     if new_id:
         try:
-            _leave_package(job, account, new_id, "新 EIP")
-            _step(job, f"正在释放新 EIP（{new_id}）")
+            _leave_package(job, account, new_id, "新 IP")
+            _step(job, f"正在释放新 IP（{new_id}）")
             _release(account, new_id)
         except Exception as exc:  # noqa: BLE001
-            warning = f"新 EIP（{new_id}）释放未确认，将自动重试：{_error(exc, config)}"
+            warning = f"新 IP（{new_id}）释放未确认，将自动重试：{_error(exc, config)}"
             _save(job, retry_at=int(time.time()) + 300, warning=warning, old_kept=False)
             _step(job, warning)
             if (repo.get_event(job["event_id"]) or {}).get("status") == "running":
@@ -1047,17 +1108,17 @@ def _rollback_cleanup(job: dict[str, Any], account: dict, config: dict[str, str]
 
 
 def _release_kept(job: dict[str, Any], account: dict, config: dict[str, str]) -> None:
-    """手动释放「保留下来」的旧 EIP：先出共享带宽包，再释放。"""
+    """手动释放「保留下来」的旧 IP：先出共享带宽包，再释放。"""
     data = job["data"]
     old_id, old_ip = data.get("old_id"), data.get("old_ip")
     if not old_id:
-        raise ValueError("缺少旧 EIP 记录，无法释放")
+        raise ValueError("缺少旧 IP 记录，无法释放")
     row = _described(account, old_id)
     if row is not None:
         if not _free(row):
-            raise ValueError("旧 EIP 已不是未绑定状态，暂不释放")
-        _leave_package(job, account, old_id, "旧 EIP")
-        _step(job, f"正在释放旧 EIP（{old_id}）")
+            raise ValueError("旧 IP 已不是未绑定状态，暂不释放")
+        _leave_package(job, account, old_id, "旧 IP")
+        _step(job, f"正在释放旧 IP（{old_id}）")
         _release(account, old_id)
     _save(job, warning="", old_kept=False, summary=f"已释放旧 IP {old_ip}", title="旧 IP 已释放")
     if (repo.get_event(job["event_id"]) or {}).get("status") == "running":
@@ -1119,7 +1180,7 @@ def _run(job: dict[str, Any]) -> None:
         try:
             _rollback_kept(job, account, config)
         except Exception as exc:  # noqa: BLE001
-            _defer(job, config, f"退回旧 IP 尚未完成，将自动重试：{_error(exc, config)}")
+            _defer(job, config, f"回退旧 IP 尚未完成，将自动重试：{_error(exc, config)}")
             return
     if job["stage"] == "rollback_cleanup":
         _rollback_cleanup(job, account, config)

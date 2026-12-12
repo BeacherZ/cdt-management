@@ -332,13 +332,48 @@ def _titled(kind: str, emoji: str, title: str, body: str) -> notify.Message:
     return _message(kind, f"{emoji} <b>{title}</b>", title, body)
 
 
-def eip_replace(title: str, label: str, detail: str) -> notify.Message:
-    return notify.Message(
-        kind="eip_replace",
-        title=title,
-        html=f"🌐 <b>{html_lib.escape(title)}</b>\n\n{html_lib.escape(label)}\n{html_lib.escape(detail)}",
-        text=f"🌐 {title}\n\n{label}\n{detail}",
-    )
+def eip_replace(
+    event: str,
+    label: str,
+    *,
+    success: bool = True,
+    instance_id: str = "",
+    region_id: str = "",
+    from_ip: str = "",
+    to_ip: str = "",
+    ddns: str = "",
+    old_state: str = "",
+    reason: str = "",
+    warning: str = "",
+) -> notify.Message:
+    """IP 更换 / 回退 / 释放报告。版式跟换班、均衡通知一致：
+    标题 `CDT {事件}报告（实例：别名）`，正文一行一个 `┃ 图标 字段：值`，末尾分隔线。
+
+    以前只有「标题 + 别名 + 一句 detail」，混在别的通知里像另一套系统发的。
+    对外一律说「IP」—— 用户只关心公网地址变了没有。
+    """
+    icon = "✅" if success else "⚠️"
+    title = f"CDT {event}报告（实例：{label or '—'}）"
+    lines: list[str] = []
+    if not success:
+        lines += [f"❌ <b>{reason or '未知原因'}</b>", ""]
+    elif from_ip and to_ip:
+        lines += [f"🌐 <b>{from_ip} → {to_ip}</b>", ""]
+    lines.append(f"🖥 {label or '—'}")
+    if instance_id:
+        lines.append(f"┃ 📦 实例：<code>{instance_id}</code>")
+    if region_id:
+        lines.append(f"┃ 📍 地域：{REGION_LABELS.get(region_id, region_id)}")
+    if not success and from_ip:
+        lines.append(f"┃ 🌐 当前 IP：{from_ip}")
+    if ddns:
+        lines.append(f"┃ ☁️ DDNS：{ddns}")
+    if old_state:
+        lines.append(f"┃ 📦 旧 IP：{old_state}")
+    if warning:
+        lines.append(f"┃ ⚠️ 注意：{warning}")
+    lines.append(SEP)
+    return _titled("eip_replace", icon, title, "\n".join(lines))
 
 
 # --------------------------------------------------------------------------
