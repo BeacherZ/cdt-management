@@ -153,32 +153,26 @@
 
 **目的**：以平摊流量包为宗旨，谁用得少域名就指向谁，适合包年包月用户/不在乎费用的抢占式实例用户。
 
-### 更换 IP
+### 一键更换 IP
 
-**说明**：给实例换一个新的弹性公网 IP，新 IP 完全参照旧 IP 的模板申请：独立带宽、线路、计费方式、加入的共享带宽包、资源组都跟旧 IP 一致。
+**说明**：把实例的公网 IP 换成一条全新的弹性公网 IP，新 IP 按旧 IP 的模板申请，DDNS 自动跟过去。
 
 <details>
 <summary>详细说明</summary>
 
-> **独立带宽**：旧 IP 是独立 IP 时按它的 `Bandwidth` 申请，200 Mbps 就是 200 Mbps，不放大也不缩小。
+> **新 IP 完全照旧 IP**：线路、计费方式、资源组、是否加入共享带宽包，都跟旧 IP 一致，不做「顺便升级」。
 >
-> **共享带宽包**：旧 IP 已经在包里时，新 IP 按这条 IP 自身的带宽（`EipBandwidth`）申请，申请完只做一件事——加入同一个包。全程不新建包、不调整包带宽；入包后对外峰值由包决定，国内 2G / 海外 1G 这类大数值不会去拉。
+> **带宽怎么来**：旧 IP 是独立 IP，就按它自己的带宽申请；旧 IP 在共享带宽包里，就按这条 IP 自身的带宽申请完，再加进同一个包——不新建包，也不改包带宽。
 >
-> **带宽行怎么写**：通知和事件详情里，入包写「共享带宽包 1000 Mbps」，没入包写「EIP 独立带宽 1000 Mbps」。
+> **旧 IP 的下场**：换完可以释放，也可以先保留。保留期间不能再换第二次，必须先回退或释放。
 >
-> **DDNS 怎么写**：通知里是短句「✅ 已同步」；事件概览跟换班、均衡、保活同一句——「✅ DDNS已同步（已更新）」或「（IP 未变化）」。解析确实改过才算「已更新」，本来就指着目标 IP 时写「未变化」。
+> **回退**：旧 IP 绑回来、新 IP 解绑释放，DDNS 改回旧 IP，报告按「IP 回退成功」出。
 >
-> **线路 / 计费 / 资源组**：跟旧 IP 保持一致，不做「顺便升级」。
->
-> **旧 IP 的下场**：换完可以释放，也可以先保留。保留状态下不能再换第二次，必须先回退或释放旧 IP。
->
-> **回退**：把旧 IP 绑回来、新 IP 解绑并释放，DDNS 同步改回旧 IP，事件与通知都按「IP 回退成功」出报告。
->
-> **权限**：新 IP 要能加入原带宽包、旧 IP 要能移出，所以除 EIP 权限外还需要共享带宽包的权限，见「阿里云 RAM 权限」。
+> **权限**：必须 `AliyunEIPFullAccess`；旧 IP 在共享带宽包里时再加 `AliyunCommonBandwidthPackageFullAccess`。`AliyunVPCFullAccess` 里没有 EIP 和共享带宽包的操作，给了也没用，不用给。
 
 </details>
 
-**目的**：抢占实例被回收、IP 被墙或需要换段时，带宽和共享带宽包不用手动对齐，回退也是一键。
+**目的**：IP 被墙、要换段或实例被回收时，一条链路换完，带宽、带宽包、解析都不用去控制台对齐。
 
 ### DNS
 
@@ -305,9 +299,9 @@ curl -fsSL https://raw.githubusercontent.com/BeacherZ/cdt-management/main/instal
 | `AliyunECSFullAccess` | 查实例、开机、停机（含节省停机） |
 | `AliyunCDTReadOnlyAccess` | 读当月 CDT 公网流量（缺了整轮对账失败，必须给） |
 | `AliyunBSSReadOnlyAccess` | 账户余额、实例账单（缺了只是看不到费用，启停不受影响） |
-| `AliyunEIPFullAccess` | 更换 EIP：查询、分配、绑定、解绑、释放 |
-| `AliyunCommonBandwidthPackageFullAccess` | 只有 EIP 挂在共享带宽包里才需要 |
-| `AliyunVPCFullAccess` | 可选，VPC 层兜底；**不能**代替上面 EIP / 共享带宽包两条 |
+| `AliyunEIPFullAccess` | **换 IP 必需**：查 IP、分配、绑定、解绑、释放 |
+| `AliyunCommonBandwidthPackageFullAccess` | 旧 IP 在共享带宽包里才要：读包、加 IP、移 IP |
+| `AliyunVPCFullAccess` | 不需要。它的策略里只有 VPC / 交换机 / 路由 / 云企业网，**没有 EIP 和共享带宽包**，替代不了上面两条 |
 
 - 国内站和国际站的 AK 不通用，一台实例一套凭据
 - RAM 控制台：[国内站](https://ram.console.aliyun.com/users) · [国际站](https://ram.console.alibabacloud.com/users)
