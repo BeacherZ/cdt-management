@@ -168,7 +168,7 @@
 >
 > **回退**：旧 IP 绑回来、新 IP 解绑释放，DDNS 改回旧 IP，报告按「IP 回退成功」出。
 >
-> **权限**：必须 `AliyunEIPFullAccess`；旧 IP 在共享带宽包里时再加 `AliyunCommonBandwidthPackageFullAccess`。`AliyunVPCFullAccess` 里没有 EIP 和共享带宽包的操作，给了也没用，不用给。
+> **权限**：`AliyunEIPFullAccess` 必给；旧 IP 在共享带宽包里时再加 `AliyunCommonBandwidthPackageFullAccess`。
 
 </details>
 
