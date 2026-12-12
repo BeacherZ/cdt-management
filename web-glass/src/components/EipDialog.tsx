@@ -3,7 +3,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Check,
-  Globe2,
+  Network,
   LoaderCircle,
   RefreshCw,
   TriangleAlert,
@@ -30,13 +30,13 @@ function newRequestId(): string {
 }
 
 /**
- * 更换 EIP。
+ * 更换 IP。
  *
  * 分成四步不是为了好看：换 IP 会有一段解析空窗，用户在动手之前必须看清
  * 「按什么规格换」「换完旧 IP 怎么处理」。第 3 步的两个选项决定了结尾：
  * - 释放旧 IP：换完立刻释放，最省钱，但新 IP 不好用就回不去了
  * - 保留旧 IP：旧 IP 留在账号里（未绑定，闲置计费约 ¥0.02/小时），
- *   卡片上会出现「退回旧 IP / 释放旧 IP」两个按钮，随时可以退
+ *   卡片上会出现「回退旧 IP / 释放旧 IP」两个按钮，随时可以退
  */
 export default function EipDialog({ server, onClose, onDone }: Props) {
   const [step, setStep] = useState(0)
@@ -125,8 +125,8 @@ export default function EipDialog({ server, onClose, onDone }: Props) {
     const failed = done && operation.event?.status === 'error'
     return (
       <Modal
-        title="更换 EIP"
-        icon={<Globe2 size={16} style={{ color: 'var(--green)' }} />}
+        title="更换 IP"
+        icon={<Network size={16} style={{ color: 'var(--green)' }} />}
         onClose={onClose}
         footer={
           <>
@@ -140,10 +140,10 @@ export default function EipDialog({ server, onClose, onDone }: Props) {
                 onClick={() =>
                   onDone(
                     failed
-                      ? '更换 EIP 失败，详情见事件'
+                      ? '更换 IP 失败，详情见事件'
                       : operation.old_kept
-                        ? 'EIP 已更换，旧 IP 已保留，可随时退回'
-                        : 'EIP 已更换',
+                        ? 'IP 已更换，旧 IP 已保留，可随时回退'
+                        : 'IP 已更换',
                   )
                 }
               >
@@ -167,7 +167,7 @@ export default function EipDialog({ server, onClose, onDone }: Props) {
           ) : (
             <LoaderCircle size={16} className="spin" />
           )}
-          <strong>{operation.event?.title || '正在更换 EIP'}</strong>
+          <strong>{operation.event?.title || '正在更换 IP'}</strong>
         </div>
         <div className="eip-ip-flow">
           <span className="addr-chip">{operation.old_ip || preview?.old_ip || '—'}</span>
@@ -179,7 +179,7 @@ export default function EipDialog({ server, onClose, onDone }: Props) {
         {operation.old_kept && (
           <div className="hint">
             旧 IP {operation.old_ip} 未释放，仍挂在账号里（未绑定，按闲置计费）。
-            在实例卡片上可以「退回旧 IP」或「释放旧 IP」。
+            在实例卡片上可以「回退旧 IP」或「释放旧 IP」。
           </div>
         )}
         {operation.warning && (
@@ -207,8 +207,8 @@ export default function EipDialog({ server, onClose, onDone }: Props) {
 
   return (
     <Modal
-      title="更换 EIP"
-      icon={<Globe2 size={16} style={{ color: 'var(--green)' }} />}
+      title="更换 IP"
+      icon={<Network size={16} style={{ color: 'var(--green)' }} />}
       onClose={onClose}
       wide
       footer={
@@ -232,7 +232,7 @@ export default function EipDialog({ server, onClose, onDone }: Props) {
             </button>
           ) : (
             <button className="btn primary" onClick={submit} disabled={busy || !ready}>
-              {busy ? <LoaderCircle size={13} className="spin" /> : <Globe2 size={13} />}
+              {busy ? <LoaderCircle size={13} className="spin" /> : <Network size={13} />}
               确认执行
             </button>
           )}
@@ -260,7 +260,7 @@ export default function EipDialog({ server, onClose, onDone }: Props) {
               <code style={{ marginLeft: 8 }}>{server.instance_id || '未填实例 ID'}</code>
             </div>
             <div className="hint">
-              只支持绑定在 ECS 上的普通按量 EIP；固定公网 IP、预付费或带宽计费的实例不支持。
+              只支持绑定在 ECS 上的普通按量 IP；固定公网 IP、预付费或带宽计费的实例不支持。
             </div>
           </div>
 
@@ -268,7 +268,7 @@ export default function EipDialog({ server, onClose, onDone }: Props) {
             <label>当前公网 IP</label>
             <div className="meta-line" style={{ marginTop: 0 }}>
               <span className="addr-chip">{preview?.old_ip || server.public_ip || '—'}</span>
-              {loading && <span className="hint">正在读取 EIP 配置…</span>}
+              {loading && <span className="hint">正在读取 IP 配置…</span>}
             </div>
           </div>
 
@@ -297,7 +297,7 @@ export default function EipDialog({ server, onClose, onDone }: Props) {
             ))}
           </div>
           <div className="hint">
-            新 EIP 按上面这套配置申请：带宽、线路、计费方式、资源组都保持一致
+            新 IP 按上面这套配置申请：带宽、线路、计费方式、资源组都保持一致
             {preview?.bandwidth_package_id ? '，并先加入原共享带宽包再切换' : ''}。
           </div>
           <div style={{ marginTop: 8 }}>
@@ -336,14 +336,14 @@ export default function EipDialog({ server, onClose, onDone }: Props) {
                 {keepOld && <Check size={14} />}
               </span>
               <span className="eip-choice-body">
-                旧 IP 解绑但不释放，留在账号里当退路。之后在实例卡片上可以「退回旧 IP」
+                旧 IP 解绑但不释放，留在账号里当退路。之后在实例卡片上可以「回退旧 IP」
                 或「释放旧 IP」。
               </span>
               <span className="eip-choice-note">旧 IP 闲置计费约 ¥0.02/小时</span>
             </button>
           </div>
           <div className="hint">
-            「保留旧 IP」不是自动退回：换完先按新 IP 跑，确认没问题再释放旧 IP，有问题就点退回。
+            「保留旧 IP」不是自动回退：换完先按新 IP 跑，确认没问题再释放旧 IP，有问题就点回退。
           </div>
         </>
       )}
@@ -364,7 +364,7 @@ export default function EipDialog({ server, onClose, onDone }: Props) {
             </div>
             <div className="eip-kv-row">
               <span className="eip-kv-key">旧 IP 处理</span>
-              <span className="eip-kv-value">{keepOld ? '保留（可退回）' : '换完立即释放'}</span>
+              <span className="eip-kv-value">{keepOld ? '保留（可回退）' : '换完立即释放'}</span>
             </div>
             <div className="eip-kv-row">
               <span className="eip-kv-key">DDNS</span>

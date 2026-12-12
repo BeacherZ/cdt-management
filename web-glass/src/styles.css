@@ -5542,25 +5542,29 @@ body:has(.overlay) .main-area {
   color: #fff;
 }
 
-/* 配置清单：两列对齐，值太长就省略号，完整值放 title */
+/* 配置清单：左右两排（一行放两组），值太长就省略号，完整值放 title */
 .eip-kv {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   border: 1px solid var(--line);
   border-radius: 10px;
   overflow: hidden;
+  background: var(--panel-solid);
 }
 .eip-kv-row {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   padding: 7px 12px;
   font-size: 12px;
   border-bottom: 1px solid var(--line);
+  border-right: 1px solid var(--line);
 }
-.eip-kv-row:last-child {
+.eip-kv-row:nth-child(even) {
+  border-right: none;
+}
+.eip-kv-row:nth-last-child(-n + 2) {
   border-bottom: none;
-}
-.eip-kv-row:nth-child(odd) {
-  background: var(--panel-inset);
 }
 .eip-kv-key {
   flex: 0 0 40%;
@@ -5668,7 +5672,8 @@ body:has(.overlay) .main-area {
   flex-wrap: wrap;
   gap: 6px;
   padding: 6px 8px;
-  border: 1px dashed var(--line-strong);
+  /* 旧 IP 没处理就一直在计费：红虚线提醒尽早回退或释放 */
+  border: 1px dashed var(--red);
   border-radius: 8px;
   font-size: 12px;
   color: var(--muted);
@@ -5680,4 +5685,20 @@ body:has(.overlay) .main-area {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+@media (max-width: 700px) {
+  /* 手机上两列会把值挤成省略号，退回单列 */
+  .eip-kv {
+    grid-template-columns: 1fr;
+  }
+  .eip-kv-row {
+    border-right: none;
+  }
+  .eip-kv-row:nth-last-child(-n + 2) {
+    border-bottom: 1px solid var(--line);
+  }
+  .eip-kv-row:last-child {
+    border-bottom: none;
+  }
 }

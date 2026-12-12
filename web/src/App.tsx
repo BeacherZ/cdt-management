@@ -27,6 +27,7 @@ import type {
 import Auth from './components/Auth'
 import DashboardView from './components/DashboardView'
 import KeepaliveView from './components/KeepaliveView'
+import EipActionDialog from './components/EipActionDialog'
 import EipDialog from './components/EipDialog'
 import KeepaliveDialog from './components/KeepaliveDialog'
 import ServersView from './components/ServersView'
@@ -190,6 +191,7 @@ export default function App() {
   })
   const [keepalivePicker, setKeepalivePicker] = useState(false)
   const [eipDialog, setEipDialog] = useState<{ server: Server } | null>(null)
+  const [eipAction, setEipAction] = useState<{ server: Server; action: 'rollback' | 'release' } | null>(null)
   // 单机保活设置页：新建时带 server，编辑时带 item
   const [keepaliveDialog, setKeepaliveDialog] = useState<{
     server: Server | null
@@ -441,36 +443,33 @@ export default function App() {
     })
   }
 
-  /** 退回旧 IP：把旧 EIP 绑回去、新 EIP 释放掉（只对「保留旧 IP」的换法有效） */
+  /** 打开更换 IP 的弹窗。旧 IP 还留着时先拦一下：再换一次就退不回去了 */
+  function replaceEip(server: Server) {
+    if (server.eip?.old_kept) {
+      setConfirmBox({
+        title: '旧 IP 还没释放',
+        message: `「${server.label}」还保留着旧 IP ${server.eip.old_ip || ''}。`,
+        hint:
+          '再换一次 IP 会把当前这个 IP 也顶掉，被保留的旧 IP 只能去阿里云控制台手动处理，' +
+          '面板上既不能回退也不能释放。确定继续吗？',
+        confirmText: '仍然更换',
+        run: async () => {
+          setEipDialog({ server })
+        },
+      })
+      return
+    }
+    setEipDialog({ server })
+  }
+
+  /** 回退旧 IP：把旧 IP 绑回去、当前 IP 释放掉（只对「保留旧 IP」的换法有效） */
   function rollbackEip(server: Server) {
-    setConfirmBox({
-      title: '退回旧 IP',
-      message: `把「${server.label}」退回 ${server.eip?.old_ip || '旧 IP'}？`,
-      hint: '会先解绑当前 IP，再把旧 IP 绑回去并改回解析，本次换上的新 IP 随后释放。整个过程有几十秒空窗。',
-      confirmText: '退回旧 IP',
-      failText: '退回失败',
-      run: async () => {
-        await post(`/api/v1/servers/${server.id}/replace-eip/rollback`)
-        await loadAll()
-        toast('正在退回旧 IP，完成后会推送通知', 'success')
-      },
-    })
+    setEipAction({ server, action: 'rollback' })
   }
 
   /** 释放保留着的旧 IP，结束这次更换 */
   function releaseOldEip(server: Server) {
-    setConfirmBox({
-      title: '释放旧 IP',
-      message: `释放保留的旧 IP ${server.eip?.old_ip || ''}？`,
-      hint: '释放后无法找回，也不能再退回旧 IP。当前在用的新 IP 不受影响。',
-      confirmText: '释放旧 IP',
-      failText: '释放失败',
-      run: async () => {
-        await post(`/api/v1/servers/${server.id}/replace-eip/release-old`)
-        await loadAll()
-        toast('正在释放旧 IP，完成后会推送通知', 'success')
-      },
-    })
+    setEipAction({ server, action: 'release' })
   }
 
   async function switchGroup(group: ShiftGroup) {
@@ -938,7 +937,7 @@ export default function App() {
             onAction={(server, action) => serverAction(server.id, action)}
             onBilling={serverBilling}
             onReorder={reorderServers}
-            onReplaceEip={(server) => setEipDialog({ server })}
+            onReplaceEip={replaceEip}
             onRollbackEip={rollbackEip}
             onReleaseOldEip={releaseOldEip}
             onAddToKeepalive={(server) => {
@@ -1126,6 +1125,19 @@ export default function App() {
           onClose={() => setEipDialog(null)}
           onDone={(message) => {
             setEipDialog(null)
+            void loadAll()
+            toast(message, 'success')
+          }}
+        />
+      )}
+
+      {eipAction && (
+        <EipActionDialog
+          server={eipAction.server}
+          action={eipAction.action}
+          onClose={() => setEipAction(null)}
+          onDone={(message) => {
+            setEipAction(null)
             void loadAll()
             toast(message, 'success')
           }}

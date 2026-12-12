@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   GripVertical,
   Globe2,
+  Network,
   Hand,
   HeartPulse,
   LayoutGrid,
@@ -63,7 +64,7 @@ function OwnerTag({ owner }: { owner: Managed | null }) {
     )
   }
   const duty = ownerDutyText(owner)
-  // 换班组 / 均衡组的非当班成员：胶囊退回和中国站 / 国际站同款的中性灰。
+  // 换班组 / 均衡组的非当班成员：胶囊回退和中国站 / 国际站同款的中性灰。
   // 组色（绿 / 蓝）只留给当班那台 —— 一眼扫过去，有颜色的才是正在服务的。
   // 单机保活（紫）和闲散手动（灰）不在这个规则里，保持原样。
   const plainGroup =
@@ -96,7 +97,7 @@ type Props = {
   onAddToKeepalive: (server: Server) => void
   onBilling: (server: Server) => void
   onReorder: (orderedIds: number[]) => void
-  /** 打开「更换 EIP」四步弹窗 */
+  /** 打开「更换 IP」四步弹窗 */
   onReplaceEip: (server: Server) => void
   /** 把旧 IP 绑回去、释放新 IP（只对「保留旧 IP」的换法有效） */
   onRollbackEip: (server: Server) => void
@@ -175,7 +176,7 @@ export default function ServersView({
     (chip) => chip.count > 0,
   )
 
-  // 选中的这一档没了（最后一台机器移出该流程）就退回「全部」，别停在空列表上
+  // 选中的这一档没了（最后一台机器移出该流程）就回退「全部」，别停在空列表上
   const activeKey = ownerKey === 'all' || counted.has(ownerKey) ? ownerKey : 'all'
   const visible =
     activeKey === 'all'
@@ -365,14 +366,14 @@ export default function ServersView({
                     </button>
                     <button
                       className="btn ghost icon sm"
-                      title={server.eip?.pending ? '正在更换 EIP' : '更换 EIP'}
+                      title={server.eip?.pending ? '正在更换 IP' : '更换 IP'}
                       disabled={server.eip?.pending}
                       onClick={() => onReplaceEip(server)}
                     >
                       {server.eip?.pending ? (
                         <LoaderCircle size={13} className="spin" />
                       ) : (
-                        <Globe2 size={13} />
+                        <Network size={13} />
                       )}
                     </button>
                     <button className="btn ghost icon sm" title="编辑" onClick={() => onEdit(server)}>
@@ -454,7 +455,7 @@ export default function ServersView({
                       旧 IP {server.eip.old_ip || '—'} 已保留
                     </span>
                     <button className="btn ghost sm" onClick={() => onRollbackEip(server)}>
-                      <Undo2 size={12} /> 退回旧 IP
+                      <Undo2 size={12} /> 回退旧 IP
                     </button>
                     <button className="btn ghost sm" onClick={() => onReleaseOldEip(server)}>
                       <Trash2 size={12} /> 释放旧 IP
@@ -473,7 +474,7 @@ export default function ServersView({
                     )}
                     <button
                       className={`btn sm ${running ? 'danger' : 'primary'}`}
-                      title={server.eip?.pending ? '正在更换 EIP，请稍候' : lockHint}
+                      title={server.eip?.pending ? '正在更换 IP，请稍候' : lockHint}
                       disabled={locked || busy || server.eip?.pending}
                       aria-disabled={refreshing || undefined}
                       onClick={() => { if (!refreshing) onAction(server, running ? 'stop' : 'start') }}
@@ -657,14 +658,14 @@ function ServerTable({
                     </button>
                     <button
                       className="btn ghost icon sm"
-                      title={server.eip?.pending ? '正在更换 EIP' : '更换 EIP'}
+                      title={server.eip?.pending ? '正在更换 IP' : '更换 IP'}
                       disabled={server.eip?.pending}
                       onClick={() => onReplaceEip(server)}
                     >
                       {server.eip?.pending ? (
                         <LoaderCircle size={13} className="spin" />
                       ) : (
-                        <Globe2 size={13} />
+                        <Network size={13} />
                       )}
                     </button>
                     <button className="btn ghost icon sm" title="编辑" onClick={() => onEdit(server)}>
@@ -688,7 +689,7 @@ function ServerTable({
                     </button>
                     <button
                       className={`btn sm ${running ? 'danger' : 'primary'}`}
-                      title={server.eip?.pending ? '正在更换 EIP，请稍候' : ownerActionHint(owner, running)}
+                      title={server.eip?.pending ? '正在更换 IP，请稍候' : ownerActionHint(owner, running)}
                       disabled={locked || busy || server.eip?.pending}
                       aria-disabled={refreshing || undefined}
                       onClick={() => { if (!refreshing) onAction(server, running ? 'stop' : 'start') }}

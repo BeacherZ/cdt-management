@@ -103,11 +103,11 @@ export type Server = {
   billing: Billing
   /** 绑定的 DNS 域名；空串 = 没占任何记录 */
   dns_record?: string
-  /** 最近一条更换 EIP 的任务；没有记录时为 null */
+  /** 最近一条更换 IP 的任务；没有记录时为 null */
   eip?: EipState | null
 }
 
-/** 实例摘要里的 EIP 任务状态（与 EipOperation 相比只留卡片要用的几个字段） */
+/** 实例摘要里的 IP 任务状态（与 EipOperation 相比只留卡片要用的几个字段） */
 export type EipState = {
   /** 正在执行：卡片禁用启停，避免在切换窗口里动这台实例 */
   pending: boolean
@@ -118,7 +118,7 @@ export type EipState = {
   old_kept: boolean
 }
 
-/** 更换 EIP 的预览：一次阿里云调用换来的当前配置 + 与这次确认绑定的校验值 */
+/** 更换 IP 的预览：一次阿里云调用换来的当前配置 + 与这次确认绑定的校验值 */
 export type EipPreview = {
   old_ip: string
   fields: Record<string, string>
@@ -131,7 +131,7 @@ export type EipPreview = {
   cached: boolean
 }
 
-/** 更换 EIP 的任务快照 */
+/** 更换 IP 的任务快照 */
 export type EipOperation = {
   event: EventItem | null
   old_ip: string
