@@ -446,7 +446,9 @@ def _defer(job: dict[str, Any], config: dict[str, str], warning: str, *, seconds
     _step(job, warning)
     repo.update_event(job["event_id"], level="warning")
     if first:
-        _notify(job, "IP 更换等待恢复", warning, config, success=False)
+        # 标题跟着动作走：回退卡住时写「IP 更换等待恢复」，用户会以为是另一件事
+        verb = {"rollback": "回退", "release": "释放"}.get(str(job["data"].get("action") or ""), "更换")
+        _notify(job, f"IP {verb}等待恢复", warning, config, success=False)
 
 
 def _wait(label: str, check):
