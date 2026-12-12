@@ -153,6 +153,23 @@
 
 **目的**：以平摊流量包为宗旨，谁用得少域名就指向谁，适合包年包月用户/不在乎费用的抢占式实例用户。
 
+### 【DNS】
+
+**说明**：一条记录绑一台实例、一个换班组或一个均衡组；目标在运行且公网 IP 变了（开机换 IP、换弹性 IP），下一轮巡检自动指过去。
+
+<details>
+<summary>详细说明</summary>
+
+> 巡检默认 60 秒一轮，只拿阿里云 API 返回的 IP 比对本地记录，不查 Cloudflare；停机或还没拿到公网 IP 的机器直接跳过，不会把域名指向空地址。
+>
+> 手动开机、保活拉起、换班结算这三个时点会强制查一次真实解析值；一致就不动记录，页面的「上次同步」也不跳。
+>
+> 只认 A 记录（IPv4），记录名要先在 Cloudflare 建好——程序只改内容，不会替你新建；TTL 和小云朵按设置一起写。
+
+</details>
+
+**目的**：换了弹性 IP 不用手改 DNS；换班组和均衡组绑定的域名始终指向当班那台，成员部署同样的服务即可无感切换。
+
 ### 【一键更换 IP】
 
 **说明**：把实例的公网 IP 换成一个全新的弹性公网 IP，新 IP 按旧 IP 的模板申请，DDNS 自动跟过去。
@@ -173,23 +190,6 @@
 </details>
 
 **目的**：IP 被墙或 IP 段质量不佳时，一条链路换成干净的新 IP。
-
-### 【DNS】
-
-**说明**：一条记录绑一台实例、一个换班组或一个均衡组；目标在运行且公网 IP 变了（开机换 IP、换弹性 IP），下一轮巡检自动指过去。
-
-<details>
-<summary>详细说明</summary>
-
-> 巡检默认 60 秒一轮，只拿阿里云 API 返回的 IP 比对本地记录，不查 Cloudflare；停机或还没拿到公网 IP 的机器直接跳过，不会把域名指向空地址。
->
-> 手动开机、保活拉起、换班结算这三个时点会强制查一次真实解析值；一致就不动记录，页面的「上次同步」也不跳。
->
-> 只认 A 记录（IPv4），记录名要先在 Cloudflare 建好——程序只改内容，不会替你新建；TTL 和小云朵按设置一起写。
-
-</details>
-
-**目的**：换了弹性 IP 不用手改 DNS；换班组和均衡组绑定的域名始终指向当班那台，成员部署同样的服务即可无感切换。
 
 ### 【通知】
 
@@ -275,6 +275,7 @@ docker run -d --name cdt-management --restart unless-stopped --init \
 ```bash
 docker pull ghcr.io/beacherz/cdt-management:latest
 docker rm -f cdt-management
+
 # 再把上面那条 docker run 原样粘一次，挂载目录不动，数据不会丢
 ```
 
@@ -283,6 +284,7 @@ Windows 挂载路径写成 `-v D:/docker/cdt-management:/data`。
 ### 卸载
 
 ```bash
+
 # 只删本项目（容器、镜像和数据目录一起删）
 curl -fsSL https://raw.githubusercontent.com/BeacherZ/cdt-management/main/install.sh | UNINSTALL=1 bash
 
