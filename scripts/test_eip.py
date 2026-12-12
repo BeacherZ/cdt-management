@@ -189,14 +189,26 @@ class EIPReplacement(unittest.TestCase):
         self.assertEqual(plan["fields"]["线路"], "BGP")
         self.assertEqual(plan["fields"]["公网计费"], "按流量")
         self.assertEqual(plan["fields"]["共享带宽包"], "未加入")
+        # 核对配置固定 12 项，两列正好 6 行；顺序按「身份 → 地域 → 网络 → 计费 → 带宽 → 归属」
+        self.assertEqual(len(plan["fields"]), 12)
+        self.assertEqual(
+            list(plan["fields"]),
+            [
+                "IP 资源 ID", "资源名称", "地域", "线路", "网络类型", "绑定模式",
+                "付费方式", "公网计费", "峰值带宽", "EIP 独立带宽", "共享带宽包", "资源组",
+            ],
+        )
+        self.assertEqual(plan["fields"]["EIP 独立带宽"], "200 Mbps")
         self.assertEqual(plan["confirmation"], self.reviewed)
         with self.assertRaisesRegex(ValueError, "确认当前 IP 配置"):
             eip.enqueue(self.server_id, uuid.uuid4().hex, self.old.public_ip)
         package_id = self.prepare_package()
         shared = eip.preview(self.server_id, force=True)
         self.assertEqual(shared["bandwidth_package_id"], package_id)
-        self.assertEqual(shared["fields"]["共享带宽峰值"], "2000 Mbps")
-        self.assertEqual(shared["fields"]["IP 独立带宽"], "200 Mbps")
+        self.assertEqual(shared["fields"]["共享带宽包"], f"{package_id}（峰值 2000 Mbps）")
+        self.assertEqual(shared["fields"]["EIP 独立带宽"], "5 Mbps（入包后由包决定）")
+        # 包内也是 12 项，不能因为多了包的信息就多出一行落单
+        self.assertEqual(len(shared["fields"]), 12)
         self.assertEqual(shared["confirmation"], self.reviewed)
         # 预览只打一次阿里云接口：连带宽包详情都不查，包级计费不显示也不影响确认值
         with patch.object(
@@ -866,7 +878,7 @@ class KeepOldFlow(unittest.TestCase):
         note = messages.eip_replace(
             "IP 更换成功", "测试机", instance_id="i-test", region_id="cn-hongkong",
             from_ip="1.1.1.1", to_ip="2.2.2.2", ip="2.2.2.2",
-            ddns="✅ 已同步 1 个域名", bandwidth="EIP 独立带宽 200 Mbps",
+            ddns="✅ 已同步", bandwidth="EIP 独立带宽 200 Mbps",
             old_state="已保留（可回退）",
         )
         self.assertEqual(note.title, "CDT IP 更换成功报告（实例：测试机）")
@@ -875,7 +887,7 @@ class KeepOldFlow(unittest.TestCase):
         self.assertIn("┃ 📦 实例：", note.text)
         self.assertIn("┃ 📍 地域：中国香港", note.text)
         self.assertIn("┃ 🌐 IP：2.2.2.2", note.text)
-        self.assertIn("┃ ☁️ DDNS：✅ 已同步 1 个域名", note.text)
+        self.assertIn("┃ ☁️ DDNS：✅ 已同步", note.text)
         self.assertIn("┃ 📶 带宽：EIP 独立带宽 200 Mbps", note.text)
         self.assertIn("━━━", note.text)
         # 顺序：IP 在 DDNS 之上，带宽在旧 IP 之上
@@ -893,6 +905,13 @@ class KeepOldFlow(unittest.TestCase):
                                              "package_bandwidth": "2000"}),
                          "已加入共享带宽 2000 Mbps")
         self.assertEqual(eip._bandwidth_text({"bandwidth": "200"}), "EIP 独立带宽 200 Mbps")
+        # DDNS 文案跟换班 / 均衡 / 保活同一套，不带域名条数
+        self.assertEqual(eip._ddns_text({"dns_outcomes": {"a.example.com": ""}}), "✅ 已同步")
+        self.assertEqual(
+            eip._ddns_text({"dns_outcomes": {"a.example.com": "", "b.example.com": "超时"}}),
+            "❌ 更新失败",
+        )
+        self.assertEqual(eip._ddns_text({}), "")
 
     def test_actions_need_a_kept_old_ip(self):
         self.submit()

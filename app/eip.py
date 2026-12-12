@@ -267,13 +267,16 @@ def _warnings(data: dict[str, Any]) -> str:
 def _ddns_text(data: dict[str, Any]) -> str:
     # 只看这一轮真正写过的域名：attempted 是上一轮遗留的快照，拿它计数会把
     # 「释放旧 IP」这种不动解析的收尾也写成「已同步 N 个域名」。
+    #
+    # 文案跟换班、均衡、保活完全一致：成功就是一句「✅ 已同步」，不带域名条数。
+    # 之前写「已同步 3 个域名」，多实例账号看着像有三条解析出了问题；失败也走
+    # 同一套「❌ 更新失败」，具体是哪个域名、为什么失败由 ⚠️ 注意 那行交代。
     outcomes = data.get("dns_outcomes") or {}
     if not outcomes:
         return ""
-    failed = [name for name, error in outcomes.items() if error]
-    if failed:
-        return f"❌ {len(failed)} 条更新失败"
-    return f"✅ 已同步 {len(outcomes)} 个域名"
+    if any(error for error in outcomes.values()):
+        return "❌ 更新失败"
+    return "✅ 已同步"
 
 
 def _event_title(job: dict[str, Any], success: bool) -> str:
@@ -430,9 +433,12 @@ def _profile(row: dict) -> dict[str, str]:
         raise ValueError("当前 IP 含有二级限速、保护或其他高级配置，暂不支持更换")
     if row.get("ChargeType") != "PostPaid" or row.get("InternetChargeType") != "PayByTraffic":
         raise ValueError("仅支持后付费、按流量计费的 IP")
-    # 独立 IP 的峰值带宽跟着旧 IP 走（200M 还是 5G 由账号风控决定，不擅自改）。
-    # 共享带宽包内的 IP 不走这条：带宽由包统一分配，申请时给最小默认值，
-    # 入包后峰值就是包带宽，既不用按包带宽拉高，也不用调包本身的带宽。
+    # 带宽只有两条路，别混：
+    # ① 旧 IP 是独立 IP（没入共享带宽包）—— 新 IP 直接按旧 IP 的 Bandwidth 申请
+    #    （旧 IP 200M 就申请 200M），全程不碰任何共享带宽包，既不新建也不加入。
+    # ② 旧 IP 已在共享带宽包里 —— 新 IP 用最小默认带宽申请，之后只做「加入原包」
+    #    这一个动作：不按包带宽（国内 2G / 海外 1G，会撞风控）拉独立带宽，
+    #    也不调用任何修改包带宽的接口。
     if row.get("BandwidthPackageId"):
         bandwidth = DEFAULT_BANDWIDTH
     else:
@@ -505,51 +511,56 @@ def _ensure_ready(account: dict, info: aliyun.InstanceInfo) -> None:
         raise ValueError("实例状态尚未稳定，请稍后再试")
 
 
-def _preview_fields(account: dict, old: dict, package: dict | None = None) -> dict[str, str]:
+def _preview_fields(account: dict, old: dict) -> dict[str, str]:
+    """核对配置的 12 项，固定 12 条、两列正好 6 行。
+
+    条数固定不是为了好看：条件字段会让最后一行落单，两列网格就歪了。
+    所以「资源名称」没名字也写「未命名」，共享带宽峰值并进「共享带宽包」，
+    公网地址池 / 安全防护 / 释放保护这些「本来就不支持更换」的配置不进清单
+    （它们会先在 `_profile` 里被拦下，预览直接显示 problem）。
+
+    只用 IP 自带字段：预览为了避开隧道 502 不查带宽包详情，包带宽取
+    `BandwidthPackageBandwidth`（DescribeEipAddresses 会一起返回）。
+    """
     def display(value: Any, labels: dict[str, str], fallback: str = "未返回") -> str:
         value = str(value or "")
         return labels.get(value, value or fallback)
 
-    bandwidth = old.get("Bandwidth")
-    package_id = old.get("BandwidthPackageId")
-    peak = f"{bandwidth} Mbps" if bandwidth else "未返回"
-    if package_id:
-        # 入包后峰值就是包带宽，申请时不按这个数拉
-        peak = "由共享带宽包决定（不调整）"
-    package_bandwidth = (package or {}).get("Bandwidth") or old.get("BandwidthPackageBandwidth")
+    bandwidth = str(old.get("Bandwidth") or "")
+    package_id = str(old.get("BandwidthPackageId") or "")
+    package_bandwidth = str(old.get("BandwidthPackageBandwidth") or "")
     charge_labels = {"PostPaid": "后付费", "PrePaid": "预付费"}
     internet_labels = {
         "PayByTraffic": "按流量", "PayByBandwidth": "按带宽",
         "PayBy95": "增强型 95 计费", "PayByDominantTraffic": "按主流量",
     }
+    # 带宽两行按两种场景各写各的：
+    # 独立 IP —— 新 IP 直接按旧 IP 的带宽申请，两个数字相同；
+    # 包内 IP —— 峰值由包决定（申请时只给最小默认值），独立带宽那行写实际申请值。
+    if package_id:
+        peak = "由共享带宽包决定（不调整）"
+        own_bandwidth = f"{DEFAULT_BANDWIDTH} Mbps（入包后由包决定）"
+        package_text = (
+            f"{package_id}（峰值 {package_bandwidth} Mbps）" if package_bandwidth else package_id
+        )
+    else:
+        peak = f"{bandwidth} Mbps" if bandwidth else "未返回"
+        own_bandwidth = peak
+        package_text = "未加入"
     fields = {
         "IP 资源 ID": str(old["AllocationId"]),
+        "资源名称": str(old.get("Name") or "未命名"),
         "地域": account["region_id"],
-        "峰值带宽": peak,
         "线路": str(old.get("ISP") or "未返回"),
-        "付费方式": display(old.get("ChargeType"), charge_labels),
-        "公网计费": display(old.get("InternetChargeType"), internet_labels),
-        "资源组": str(old.get("ResourceGroupId") or "未返回"),
-        "共享带宽包": str(package_id or "未加入"),
         "网络类型": display(old.get("Netmode"), {"public": "公网"}, "公网"),
         "绑定模式": display(old.get("Mode"), {"NAT": "普通（NAT）"}, "普通（NAT）"),
+        "付费方式": display(old.get("ChargeType"), charge_labels),
+        "公网计费": display(old.get("InternetChargeType"), internet_labels),
+        "峰值带宽": peak,
+        "EIP 独立带宽": own_bandwidth,
+        "共享带宽包": package_text,
+        "资源组": str(old.get("ResourceGroupId") or "未返回"),
     }
-    if old.get("Name"):
-        fields["资源名称"] = str(old["Name"])
-    if package_id and package_bandwidth:
-        fields["共享带宽峰值"] = f"{package_bandwidth} Mbps"
-    if package_id and old.get("EipBandwidth"):
-        fields["IP 独立带宽"] = f"{old['EipBandwidth']} Mbps"
-    if package:
-        fields["共享带宽包付费方式"] = display(package.get("InstanceChargeType"), charge_labels)
-        fields["共享带宽包计费"] = display(package.get("InternetChargeType"), internet_labels)
-    if old.get("PublicIpAddressPoolId"):
-        fields["公网地址池"] = str(old["PublicIpAddressPoolId"])
-    protection = (old.get("SecurityProtectionTypes") or {}).get("SecurityProtectionType")
-    if protection:
-        fields["安全防护"] = "、".join(protection)
-    if str(old.get("DeletionProtection") or "").lower() in ("true", "1"):
-        fields["释放保护"] = "已开启"
     return fields
 
 

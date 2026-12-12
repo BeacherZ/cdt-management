@@ -8,7 +8,7 @@ type Props = {
   hint?: string
   confirmText?: string
   busy?: boolean
-  /** 纯提示：只有一个「知道了」，没有取消和确认两条路 */
+  /** 纯提示：只有一个「OK」，没有取消和确认两条路 */
   notice?: boolean
   onCancel: () => void
   onConfirm: () => void
@@ -43,9 +43,13 @@ export default function ConfirmDialog({
       onClose={() => !busy && onCancel()}
       footer={
         notice ? (
-          <button className="btn primary" onClick={onCancel}>
-            知道了
-          </button>
+          <>
+            {/* 单个按钮也靠右下角，跟其它弹窗的确认按钮同位置，别飘在左边 */}
+            <span className="spacer" />
+            <button className="btn primary" onClick={onCancel}>
+              OK
+            </button>
+          </>
         ) : (
           <>
             <button className="btn ghost" onClick={onCancel} disabled={busy}>

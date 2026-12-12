@@ -316,10 +316,11 @@ export default function EipDialog({ server, onClose, onDone }: Props) {
           </div>
           <div className="hint">
             {preview?.bandwidth_package_id
-              ? '新 IP 用默认独立带宽申请，先加入原共享带宽包再切换：入包后峰值就是包带宽，'
-                + '共享带宽包本身的带宽不会被调高或调低。线路、计费方式、资源组保持一致。'
-              : '新 IP 按旧 IP 的带宽申请，不额外调整：旧 IP 是 200 Mbps 就是 200 Mbps。'
-                + '线路、计费方式、资源组也保持一致。'}
+              ? '新 IP 先按最小独立带宽申请，再只做一件事：加入原共享带宽包。'
+                + '不拉独立带宽、也不改共享带宽包本身的带宽，入包后峰值由包决定；'
+                + '线路、计费方式、资源组保持一致。'
+              : '新 IP 按旧 IP 的独立带宽申请（旧 IP 是 200 Mbps 就是 200 Mbps），'
+                + '不会新建或改动任何共享带宽包；线路、计费方式、资源组也保持一致。'}
           </div>
           <div style={{ marginTop: 8 }}>
             <button className="btn ghost sm" onClick={() => void load(true)} disabled={loading}>
@@ -379,8 +380,8 @@ export default function EipDialog({ server, onClose, onDone }: Props) {
             <div className="eip-kv-row">
               <span className="eip-kv-key">申请规格</span>
               <span className="eip-kv-value">
-                {preview?.fields['峰值带宽'] || '—'} / {preview?.fields['线路'] || '—'} /{' '}
-                {preview?.fields['公网计费'] || '—'}
+                {preview?.fields['EIP 独立带宽'] || preview?.fields['峰值带宽'] || '—'} /{' '}
+                {preview?.fields['线路'] || '—'} / {preview?.fields['公网计费'] || '—'}
               </span>
             </div>
             <div className="eip-kv-row">
