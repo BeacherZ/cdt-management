@@ -352,7 +352,7 @@ def _peer(data: dict[str, Any], success: bool) -> tuple[str, str, str]:
     """通知里「另一张 IP 的下场」，返回 (标签, 地址, 状态)。
 
     三类动作都是「一张生效的 IP + 一张另一张的去向」：
-    更换 → 旧 IP（已释放 / 已保留可回退）；回退 → 被释放的新 IP；释放旧 IP → 旧 IP。
+    更换 → 旧 IP（已释放 / 已保留）；回退 → 被释放的新 IP；释放旧 IP → 旧 IP。
     失败通知不写这一行：这时旧 IP 有没有绑回来、新 IP 有没有清干净都还没定论。
     """
     if not success:
@@ -364,7 +364,7 @@ def _peer(data: dict[str, Any], success: bool) -> tuple[str, str, str]:
     if action == "rollback":
         return "新 IP", new_ip, "已释放" if released == str(data.get("new_id") or "") else "释放未确认"
     if data.get("old_kept"):
-        return "旧 IP", old_ip, "已保留（可回退）"
+        return "旧 IP", old_ip, "已保留"
     return "旧 IP", old_ip, "已释放" if released == str(data.get("old_id") or "") else "释放未确认"
 
 

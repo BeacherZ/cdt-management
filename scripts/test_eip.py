@@ -890,7 +890,7 @@ class KeepOldFlow(unittest.TestCase):
             "IP 更换成功", "测试机", instance_id="i-test", region_id="cn-hongkong",
             from_ip="1.1.1.1", to_ip="2.2.2.2", ip="2.2.2.2",
             ddns="✅ 已同步", bandwidth="EIP 独立带宽 200 Mbps",
-            peer_label="旧 IP", peer_ip="1.1.1.1", peer_state="已保留（可回退）",
+            peer_label="旧 IP", peer_ip="1.1.1.1", peer_state="已保留",
         )
         self.assertEqual(note.title, "CDT IP 更换成功报告（实例：测试机）")
         self.assertIn("🌐", note.text)
@@ -901,7 +901,7 @@ class KeepOldFlow(unittest.TestCase):
         self.assertIn("┃ ☁️ DDNS：✅ 已同步", note.text)
         self.assertIn("┃ 📶 带宽：EIP 独立带宽 200 Mbps", note.text)
         # 另一张 IP 的去向：保留用 🔙，不再借用实例的 📦
-        self.assertIn("┃ 🔙 旧 IP：1.1.1.1 已保留（可回退）", note.text)
+        self.assertIn("┃ 🔙 旧 IP：1.1.1.1 已保留", note.text)
         self.assertIn("━━━", note.text)
         # 顺序：IP 在 DDNS 之上，带宽在旧 IP 之上
         self.assertLess(note.text.index("┃ 🌐 IP："), note.text.index("┃ ☁️ DDNS："))
@@ -963,7 +963,7 @@ class KeepOldFlow(unittest.TestCase):
         """
         cases = [
             ({"old_ip": "1.1.1.1", "new_ip": "2.2.2.2", "old_id": "eip-o", "old_kept": True},
-             ("旧 IP", "1.1.1.1", "已保留（可回退）")),
+             ("旧 IP", "1.1.1.1", "已保留")),
             ({"old_ip": "1.1.1.1", "new_ip": "2.2.2.2", "old_id": "eip-o", "released": "eip-o"},
              ("旧 IP", "1.1.1.1", "已释放")),
             ({"action": "rollback", "old_ip": "1.1.1.1", "new_ip": "2.2.2.2",
