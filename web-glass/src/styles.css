@@ -5689,12 +5689,63 @@ body:has(.overlay) .main-area {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* 按钮不许被文字挤扁，也不许断行；两侧内边距收窄，把宽度让给 IP 那行字 */
+/* 两个按钮做成和「地址 / 域名」胶囊同一套小药丸：ghost 在红虚线框里既没边框也没
+   底色，浅色主题下只剩一片白字，边界全靠眼力。这里沿用胶囊的 --line + --panel-inset，
+   只把高度压到 22px，比 27px 的小按钮再省 5px 纵向空间。 */
 .eip-kept-row .btn {
   flex: 0 0 auto;
   white-space: nowrap;
-  padding: 0 7px;
+  height: 22px;
+  /* 8px 内边距是量出来的：三列最窄时行宽 283px，9px 会让文字只剩 140.9px、
+     刚好卡在需要的 141px 上，换台机器就会截成省略号 */
+  padding: 0 8px;
   gap: 4px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel-inset);
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: none;
+}
+/* 玻璃主题的 .btn 自带 blur(8px) + 74% 白底 + 顶部高光，直接套上去会比 IP 胶囊
+   厚一层「霜」，看着发白发实。药丸要跟 .addr-chip 完全同材质：去掉这层模糊。 */
+.eip-kept-row .btn {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+/* 图标跟胶囊里的域名图标一样压低一档，不抢文字 */
+.eip-kept-row .btn svg {
+  flex: none;
+  opacity: 0.75;
+}
+/* 悬停只把边框和文字各提一档：换 --fill-subtle 这类实色底，玻璃主题下药丸会
+   突然变成一块白片，跟 IP 胶囊的透明感脱节 */
+.eip-kept-row .btn:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  color: var(--ink);
+  box-shadow: none;
+}
+
+/* 更窄的小手机（≤400px）把文字和药丸按同一档缩小，仍然保持在**一行**：
+   11px 文字 + 20px 药丸，320px 视口下也放得下，不再折行错位 */
+@media (max-width: 400px) {
+  .eip-kept-row {
+    padding: 5px 6px;
+  }
+  .eip-kept-text {
+    font-size: 11px;
+  }
+  .eip-kept-row .btn {
+    height: 20px;
+    padding: 0 7px;
+    font-size: 11px;
+    gap: 3px;
+  }
+  .eip-kept-row .btn svg {
+    width: 11px;
+    height: 11px;
+  }
 }
 
 @media (max-width: 700px) {
@@ -5702,14 +5753,8 @@ body:has(.overlay) .main-area {
   .eip-kv {
     grid-template-columns: 1fr;
   }
-  /* 手机一行放不下：文字独占一行，两个按钮换到下一行靠右 */
-  .eip-kept-row {
-    flex-wrap: wrap;
-    justify-content: flex-end;
-  }
-  .eip-kept-text {
-    flex: 1 1 100%;
-  }
+  /* 手机单列卡片比桌面三列还宽（390 视口约 328px），这行天然能排成一行，
+     不需要再退回上下两行 */
   .eip-kv-row {
     border-right: none;
   }
