@@ -687,6 +687,7 @@ def server_summary(
         "id": server.get("id"),
         "label": server.get("label") or "",
         "access_key_masked": server.get("access_key_masked") or "",
+        "access_key_id_masked": server.get("access_key_id_masked") or "",
         "region_id": server.get("region_id") or "",
         "site": repo.normalize_site(server.get("site")),
         "instance_id": server.get("instance_id") or "",

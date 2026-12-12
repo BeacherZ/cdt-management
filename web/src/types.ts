@@ -69,6 +69,7 @@ export type Server = {
   id: number
   label: string
   access_key_masked: string
+  access_key_id_masked: string
   region_id: string
   site: SiteType
   instance_id: string
@@ -393,6 +394,7 @@ export function emptyServer(): Server {
     id: 0,
     label: '',
     access_key_masked: '',
+    access_key_id_masked: '',
     region_id: 'cn-hongkong',
     site: 'china',
     instance_id: '',

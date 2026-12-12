@@ -208,6 +208,9 @@ def _server_row(row: Any, decrypt_secret: bool = False) -> dict[str, Any]:
     item["stop_mode"] = normalize_stop_mode(item.get("stop_mode"))
     secret = item.pop("access_key_secret", "") or ""
     item["secret_configured"] = bool(secret)
+    # AK ID 本身不是密钥，但也没必要整条回给前端：打码后足够让用户核对「填的是哪一对」。
+    # 之前这里漏了，前端只能拿 Secret 的掩码顶到 AccessKey ID 框里，看着像「密码跑到 ID 上」。
+    item["access_key_id_masked"] = security.mask(str(item.get("access_key_id") or ""))
     if decrypt_secret:
         # 调用阿里云时必须拿明文，否则签出来的是密文
         if not secret:

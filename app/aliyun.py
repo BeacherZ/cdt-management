@@ -781,11 +781,24 @@ def _vpc_eip_request(
                 "sdk.", "timeout", "throttl", "internal", "busy", "conflict",
             ))
         )
-        detail = (
-            f"当前 RAM 凭据未获准执行 vpc:{action}"
-            if code == "Forbidden.RAM"
-            else brief_error(exc)
-        )
+        # 带上 AK 尾号：多账号/多子用户场景里，最常见的坑就是「权限加给了 A，
+        # 面板里填的却是 B 的 AK」，不给尾号只能靠猜。
+        ak_tail = str(account.get("access_key_id") or "")[-4:] or "----"
+        if code == "Forbidden.RAM":
+            # 把阿里云原话带上：它偶尔会点明「哪个 action 被策略拒绝」，
+            # 比我们自己的固定文案有用得多（截断，避免整段 HTML 错误页塞进弹窗）。
+            raw = ""
+            get_msg = getattr(exc, "get_error_msg", None)
+            if callable(get_msg):
+                try:
+                    raw = " ".join(str(get_msg() or "").split())
+                except Exception:  # noqa: BLE001
+                    raw = ""
+            detail = f"当前 RAM 凭据（AK 尾号 {ak_tail}）未获准执行 vpc:{action}"
+            if raw:
+                detail += f"；阿里云：{raw[:140]}"
+        else:
+            detail = brief_error(exc)
         raise EIPRequestError(detail, uncertain=not rejected) from exc
 
 
