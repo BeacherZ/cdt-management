@@ -257,7 +257,8 @@ class EIPReplacement(unittest.TestCase):
 
         def allocate(account, profile, name, token):
             nonlocal new_id
-            self.assertEqual(profile["Bandwidth"], "200")
+            # 包内 IP 不按包带宽 / 二级限速申请，用最小默认值，入包后带宽由包决定
+            self.assertEqual(profile["Bandwidth"], eip.DEFAULT_BANDWIDTH)
             commands.append("allocate")
             new_id = real_allocate(account, profile, name, token)
             return new_id
@@ -302,7 +303,10 @@ class EIPReplacement(unittest.TestCase):
         self.reload_worker()
         new = aliyun.describe_eip(self.account, allocation_id=new_id)
         self.assertEqual(new["BandwidthPackageId"], package_id)
-        self.assertEqual((new["Bandwidth"], new["EipBandwidth"]), ("2000", "200"))
+        # 入包后峰值 = 包带宽；mock 把申请时的独立带宽记成包内限速，
+        # 真实阿里云未设二级限速时 EipBandwidth 为空，这里不校验具体值。
+        self.assertEqual(new["Bandwidth"], "2000")
+        self.assertEqual(aliyun.describe_bandwidth_package(self.account, package_id)["Bandwidth"], "2000")
 
     def test_full_package_leaves_original_eip_bound_and_releases_unjoined_eip(self):
         package_id = self.prepare_package()
@@ -315,6 +319,23 @@ class EIPReplacement(unittest.TestCase):
         self.assertIn("名额不足", self.current()["event"]["detail"])
         self.assert_old_intact()
         self.assertEqual(aliyun.describe_eip(self.account, allocation_id=self.old.eip_id)["BandwidthPackageId"], package_id)
+
+    def test_shared_package_bandwidth_change_keeps_confirmation_valid(self):
+        """包内 IP 的 Bandwidth 是包带宽的投影：变了也不影响申请规格，不用重新确认。
+
+        换 IP 时不调包带宽，新 IP 用默认独立带宽入包，入包后峰值自然等于包带宽。
+        """
+        package_id = self.prepare_package()
+        self.submit()
+        aliyun._mock_eips(self.account)[self.old.eip_id]["Bandwidth"] = "1000"
+        self.assertTrue(eip.process_one())
+        self.assertFalse(self.current()["pending"])
+        new = aliyun.get_instance(self.account)
+        self.assertNotEqual(new.eip_id, self.old.eip_id)
+        row = aliyun.describe_eip(self.account, allocation_id=new.eip_id)
+        self.assertEqual(row["BandwidthPackageId"], package_id)
+        # 包带宽没被改动过
+        self.assertEqual(aliyun.describe_bandwidth_package(self.account, package_id)["Bandwidth"], "2000")
 
     def test_shared_package_billing_change_keeps_confirmation_valid(self):
         """确认值只覆盖「实例 + AK + 当前 IP」，带宽包实时状态不进确认值。
@@ -335,8 +356,7 @@ class EIPReplacement(unittest.TestCase):
         )
 
     def test_changed_eip_bandwidth_requires_new_confirmation(self):
-        """IP 自己的带宽变了就必须重新确认，否则会按新带宽的价钱换。"""
-        self.prepare_package()
+        """独立 IP 的带宽变了就必须重新确认，否则会按新带宽的价钱换。"""
         self.submit()
         aliyun._mock_eips(self.account)[self.old.eip_id]["Bandwidth"] = "500"
         with patch.object(aliyun, "allocate_eip") as allocate:
@@ -759,6 +779,25 @@ class KeepOldFlow(unittest.TestCase):
         # 保留不是失败：事件按完成收尾
         self.assertEqual(result["event"]["status"], "done")
 
+    def test_second_replace_is_refused_until_old_ip_is_handled(self):
+        """旧 IP 没处理就不许再换：再换一次会把当前 IP 也顶掉，退路彻底没了。"""
+        self.submit(keep_old=True)
+        self.drain()
+        reviewed = eip.preview(self.server_id, force=True)["confirmation"]
+        with self.assertRaisesRegex(ValueError, "旧 IP 未释放"):
+            eip.enqueue(
+                self.server_id, uuid.uuid4().hex, aliyun.get_instance(self.account).public_ip, reviewed,
+                keep_old=False,
+            )
+        # 释放掉旧 IP 之后又能换了
+        eip.request_release_old(self.server_id)
+        self.drain()
+        reviewed = eip.preview(self.server_id, force=True)["confirmation"]
+        self.assertTrue(reviewed)
+        eip.enqueue(
+            self.server_id, uuid.uuid4().hex, aliyun.get_instance(self.account).public_ip, reviewed,
+        )
+
     def test_rollback_restores_old_ip_and_releases_new(self):
         self.bind("live.example.com")
         self.submit(keep_old=True)
@@ -826,7 +865,8 @@ class KeepOldFlow(unittest.TestCase):
 
         note = messages.eip_replace(
             "IP 更换成功", "测试机", instance_id="i-test", region_id="cn-hongkong",
-            from_ip="1.1.1.1", to_ip="2.2.2.2", ddns="✅ 已同步 1 个域名",
+            from_ip="1.1.1.1", to_ip="2.2.2.2", ip="2.2.2.2",
+            ddns="✅ 已同步 1 个域名", bandwidth="EIP 独立带宽 200 Mbps",
             old_state="已保留（可回退）",
         )
         self.assertEqual(note.title, "CDT IP 更换成功报告（实例：测试机）")
@@ -834,8 +874,25 @@ class KeepOldFlow(unittest.TestCase):
         self.assertIn("1.1.1.1 → 2.2.2.2", note.text)
         self.assertIn("┃ 📦 实例：", note.text)
         self.assertIn("┃ 📍 地域：中国香港", note.text)
+        self.assertIn("┃ 🌐 IP：2.2.2.2", note.text)
         self.assertIn("┃ ☁️ DDNS：✅ 已同步 1 个域名", note.text)
+        self.assertIn("┃ 📶 带宽：EIP 独立带宽 200 Mbps", note.text)
         self.assertIn("━━━", note.text)
+        # 顺序：IP 在 DDNS 之上，带宽在旧 IP 之上
+        self.assertLess(note.text.index("┃ 🌐 IP："), note.text.index("┃ ☁️ DDNS："))
+        self.assertLess(note.text.index("┃ 📶 带宽："), note.text.index("┃ 📦 旧 IP："))
+
+        # 包内报包带宽，不把申请用的默认独立带宽写出去
+        shared = messages.eip_replace(
+            "IP 更换成功", "测试机", instance_id="i-test", region_id="cn-hongkong",
+            from_ip="1.1.1.1", to_ip="2.2.2.2", ip="2.2.2.2",
+            bandwidth="已加入共享带宽 2000 Mbps", old_state="已释放",
+        )
+        self.assertIn("┃ 📶 带宽：已加入共享带宽 2000 Mbps", shared.text)
+        self.assertEqual(eip._bandwidth_text({"bandwidth": "5", "bandwidth_package_id": "cbwp-1",
+                                             "package_bandwidth": "2000"}),
+                         "已加入共享带宽 2000 Mbps")
+        self.assertEqual(eip._bandwidth_text({"bandwidth": "200"}), "EIP 独立带宽 200 Mbps")
 
     def test_actions_need_a_kept_old_ip(self):
         self.submit()

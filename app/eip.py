@@ -31,6 +31,9 @@ ALLOCATION_LOOKUP_WINDOW = 600
 PREVIEW_TIMEOUT = 6
 PREVIEW_BUDGET = 8
 PREVIEW_CACHE = 60
+# 共享带宽包内的 IP：带宽由包统一分配，申请新 IP 时只用最小默认值。
+# 不要按包带宽（国内最高 2G、海外 1G）或包内二级限速去申请 —— 账号风控会直接拒。
+DEFAULT_BANDWIDTH = "5"
 WAKE = threading.Event()
 
 _preview_cache: dict[int, tuple[float, dict[str, Any]]] = {}
@@ -196,6 +199,16 @@ def enqueue(
                 (server["instance_id"], server["region_id"]),
             )
         if row is None:
+            # 上一轮换了 IP 却把旧 IP 留着没处理：不许再换。再换一次会把当前 IP 也顶掉，
+            # 被保留的那个就只能在阿里云控制台手动收拾了。
+            last = conn.execute(
+                "SELECT e.data FROM eip_replacements e JOIN servers s ON s.id=e.server_id "
+                "WHERE e.stage='finished' AND s.instance_id=? AND s.region_id=? "
+                "ORDER BY e.event_id DESC LIMIT 1",
+                (server["instance_id"], server["region_id"]),
+            ).fetchone()
+            if last and json.loads(last["data"]).get("old_kept"):
+                raise ValueError("旧 IP 未释放，请先回退或释放旧 IP，再更换")
             if not expected_ip or len(confirmation) != 64 or any(
                 char not in "0123456789abcdef" for char in confirmation
             ):
@@ -277,6 +290,19 @@ def _event_title(job: dict[str, Any], success: bool) -> str:
     return "IP 更换成功" if success else "IP 更换失败"
 
 
+def _bandwidth_text(data: dict[str, Any]) -> str:
+    """带宽行：独立 IP 写自己的带宽，包内写共享带宽包的峰值。
+
+    包内的新 IP 是按默认独立带宽申请的，入包后峰值等于包带宽，
+    所以这里报包的数字，别把申请时那个默认值写出去。
+    """
+    if str(data.get("bandwidth_package_id") or ""):
+        peak = str(data.get("package_bandwidth") or "")
+        return f"已加入共享带宽 {peak} Mbps" if peak else "已加入共享带宽"
+    bandwidth = str(data.get("bandwidth") or "")
+    return f"EIP 独立带宽 {bandwidth} Mbps" if bandwidth else ""
+
+
 def _notify(
     job: dict[str, Any], title: str, detail: str, config: dict[str, str], *, success: bool = True,
 ) -> None:
@@ -287,10 +313,13 @@ def _notify(
     if action == "rollback":
         # 回退是「新 IP → 旧 IP」，箭头方向跟普通更换相反
         from_ip, to_ip = str(data.get("new_ip") or ""), str(data.get("old_ip") or "")
+        shown_ip = str(data.get("old_ip") or "")
     elif action == "release":
         from_ip, to_ip = "", ""
+        shown_ip = str(data.get("new_ip") or "")
     else:
         from_ip, to_ip = str(data.get("old_ip") or ""), str(data.get("new_ip") or "")
+        shown_ip = str(data.get("new_ip") or "")
     note = messages.eip_replace(
         title,
         str(data.get("label") or ""),
@@ -299,7 +328,9 @@ def _notify(
         region_id=str(data.get("region_id") or ""),
         from_ip=from_ip,
         to_ip=to_ip,
+        ip=shown_ip if success else "",
         ddns=_ddns_text(data),
+        bandwidth=_bandwidth_text(data),
         # 只有普通更换要交代旧 IP 的下场；回退 / 释放的标题已经说明了
         old_state=(
             "已保留（可回退）" if data.get("old_kept") else "已释放"
@@ -399,8 +430,13 @@ def _profile(row: dict) -> dict[str, str]:
         raise ValueError("当前 IP 含有二级限速、保护或其他高级配置，暂不支持更换")
     if row.get("ChargeType") != "PostPaid" or row.get("InternetChargeType") != "PayByTraffic":
         raise ValueError("仅支持后付费、按流量计费的 IP")
-    bandwidth_field = "EipBandwidth" if row.get("BandwidthPackageId") else "Bandwidth"
-    bandwidth = str(row.get(bandwidth_field) or "")
+    # 独立 IP 的峰值带宽跟着旧 IP 走（200M 还是 5G 由账号风控决定，不擅自改）。
+    # 共享带宽包内的 IP 不走这条：带宽由包统一分配，申请时给最小默认值，
+    # 入包后峰值就是包带宽，既不用按包带宽拉高，也不用调包本身的带宽。
+    if row.get("BandwidthPackageId"):
+        bandwidth = DEFAULT_BANDWIDTH
+    else:
+        bandwidth = str(row.get("Bandwidth") or "")
     isp = str(row.get("ISP") or "")
     if not bandwidth.isdecimal() or int(bandwidth) <= 0 or not isp:
         raise ValueError("无法确认 IP 的独立带宽或线路类型")
@@ -476,6 +512,10 @@ def _preview_fields(account: dict, old: dict, package: dict | None = None) -> di
 
     bandwidth = old.get("Bandwidth")
     package_id = old.get("BandwidthPackageId")
+    peak = f"{bandwidth} Mbps" if bandwidth else "未返回"
+    if package_id:
+        # 入包后峰值就是包带宽，申请时不按这个数拉
+        peak = "由共享带宽包决定（不调整）"
     package_bandwidth = (package or {}).get("Bandwidth") or old.get("BandwidthPackageBandwidth")
     charge_labels = {"PostPaid": "后付费", "PrePaid": "预付费"}
     internet_labels = {
@@ -485,7 +525,7 @@ def _preview_fields(account: dict, old: dict, package: dict | None = None) -> di
     fields = {
         "IP 资源 ID": str(old["AllocationId"]),
         "地域": account["region_id"],
-        "峰值带宽": f"{bandwidth} Mbps" if bandwidth else "未返回",
+        "峰值带宽": peak,
         "线路": str(old.get("ISP") or "未返回"),
         "付费方式": display(old.get("ChargeType"), charge_labels),
         "公网计费": display(old.get("InternetChargeType"), internet_labels),
@@ -725,8 +765,16 @@ def _switch(job: dict[str, Any], account: dict) -> None:
     _save(
         job, "allocating", name=name, allocation_started=int(time.time()),
         bandwidth_package_id=package_id,
+        # 带宽只作展示：独立 IP 跟旧 IP 走，包内用默认值、入包后由包决定
+        bandwidth=str(profile["Bandwidth"]),
+        package_bandwidth=str((package or {}).get("Bandwidth") or ""),
     )
-    _step(job, f"正在申请新 IP（{profile['Bandwidth']} Mbps / {profile['ISP']} / 按流量计费）")
+    spec = (
+        f"入包后由共享带宽包 {package_id} 决定 / {profile['ISP']} / 按流量计费"
+        if package_id
+        else f"{profile['Bandwidth']} Mbps / {profile['ISP']} / 按流量计费"
+    )
+    _step(job, f"正在申请新 IP（{spec}）")
     try:
         new_id = aliyun.allocate_eip(account, profile, name, job["request_id"])
     except aliyun.EIPRequestError as exc:
@@ -999,6 +1047,8 @@ def _start_action(server_id: int, stage: str, title: str) -> dict[str, Any]:
         "new_id": data.get("new_id", ""), "new_ip": data.get("new_ip", ""),
         "records": data.get("records", []), "attempted": data.get("attempted", []),
         "bandwidth_package_id": data.get("bandwidth_package_id", ""),
+        # 回退 / 释放的通知也要带带宽行，从原任务继承
+        "bandwidth": data.get("bandwidth", ""), "package_bandwidth": data.get("package_bandwidth", ""),
         "source_event_id": job["event_id"], "old_kept": True,
         "action": stage.split("_")[0],
     }

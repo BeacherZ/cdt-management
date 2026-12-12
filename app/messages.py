@@ -341,7 +341,9 @@ def eip_replace(
     region_id: str = "",
     from_ip: str = "",
     to_ip: str = "",
+    ip: str = "",
     ddns: str = "",
+    bandwidth: str = "",
     old_state: str = "",
     reason: str = "",
     warning: str = "",
@@ -366,8 +368,12 @@ def eip_replace(
         lines.append(f"┃ 📍 地域：{REGION_LABELS.get(region_id, region_id)}")
     if not success and from_ip:
         lines.append(f"┃ 🌐 当前 IP：{from_ip}")
+    elif success and ip:
+        lines.append(f"┃ 🌐 IP：{ip}")
     if ddns:
         lines.append(f"┃ ☁️ DDNS：{ddns}")
+    if bandwidth:
+        lines.append(f"┃ 📶 带宽：{bandwidth}")
     if old_state:
         lines.append(f"┃ 📦 旧 IP：{old_state}")
     if warning:
