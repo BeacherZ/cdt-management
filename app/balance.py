@@ -21,7 +21,7 @@ import threading
 import time
 from typing import Any
 
-from . import aliyun, dns, messages, notify, repo, settings, shift
+from . import aliyun, dns, eip, messages, notify, repo, settings, shift
 
 log = logging.getLogger(__name__)
 
@@ -367,6 +367,9 @@ def _reconcile(
     # fast=True 只有加速通道会用：读状态但不查流量（沿用库里上一轮读数）。
     # 流量是 GB 级慢数据，差十几秒不影响超限判断；CDT 才是要省着打的接口。
     group_id = int(group["id"])
+    if eip.group_pending(group):
+        # 组内有机器在换 EIP：这一轮整组跳过，别在切换窗口里拉另一台
+        return {"group": group_id, "skipped": "正在更换 EIP"}
     members = [m for m in group.get("members") or [] if m.get("enabled")]
     if len(members) < 2:
         return {"group": group_id, "state": "idle"}

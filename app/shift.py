@@ -14,7 +14,7 @@ import threading
 import time
 from typing import Any
 
-from . import aliyun, db as dbmod, ddns, dns, messages, notify, probe, repo, settings
+from . import aliyun, db as dbmod, ddns, dns, eip, messages, notify, probe, repo, settings
 
 log = logging.getLogger("cdt-management.engine")
 
@@ -916,9 +916,11 @@ class Engine:
         grouped: set[int],
     ) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
+        # 正在换 EIP 的机器先别动：切换窗口里读到的 IP / 状态都是中间态
+        blocked = eip.pending_ids(critical=True)
         for item in repo.list_keepalives():
             server_id = int(item["server_id"])
-            if not item.get("enabled"):
+            if server_id in blocked or not item.get("enabled"):
                 continue
             if server_id in grouped:
                 # 换班组会接管这台机器，单机保活让位，避免两边互相拉扯。
@@ -1251,10 +1253,11 @@ class Engine:
         这是 1.1.15 补上的：之前闲散机器完全没人巡检，超了阈值一直在跑。
         """
         results: list[dict[str, Any]] = []
+        blocked = eip.pending_ids(critical=True)
         tz_name = config.get("timezone") or "Asia/Shanghai"
         for server in repo.list_servers(decrypt_secret=True):
             server_id = int(server["id"])
-            if server_id in grouped or server_id in keepalive_ids:
+            if server_id in grouped or server_id in keepalive_ids or server_id in blocked:
                 continue
             label = str(server.get("label") or f"#{server_id}")
             try:
@@ -1300,6 +1303,9 @@ class Engine:
         with_traffic = not fast
         group_id = int(group["id"])
         name = group.get("name") or f"#{group_id}"
+        if eip.group_pending(group):
+            # 组内有机器在换 EIP：这一轮整组跳过，等它换完再按正常节奏走
+            return {"group_id": group_id, "skipped": "正在更换 EIP"}
 
         if not group.get("enabled"):
             # 停用组时把仍在转的事件收尾：否则保存停用后，最近事件里那条
@@ -3309,9 +3315,11 @@ class Engine:
             return False
 
         servers = []
+        blocked = eip.pending_ids(critical=True)
         for server in repo.list_servers(decrypt_secret=True):
             try:
-                _refresh(server)
+                if int(server["id"]) not in blocked:
+                    _refresh(server)
             except Exception:  # noqa: BLE001
                 pass
             servers.append(repo.get_server(int(server["id"])) or server)

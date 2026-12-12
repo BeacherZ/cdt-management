@@ -87,8 +87,10 @@ jobs:
       # 列表越滚越长（2026-12-09 手工清了 28 条才回到干净状态）。
       # 只按「标签里恰好有 dev」筛选，v1.8.x / latest / sha-* 一个都不碰。
       # 整段失败不阻断构建（|| true）：清理是锦上添花，编不出来才是真事故。
+      # 提交信息里带 [keep-dev] 时跳过清理：这一版会同时留下新旧两组 dev 镜像，
+      # 方便测试出问题时按旧 digest 回退。不带的提交仍按「只留一个 :dev」清理。
       - name: 清理旧的 dev 镜像
-        if: github.ref == 'refs/heads/dev' && github.event_name == 'push'
+        if: github.ref == 'refs/heads/dev' && github.event_name == 'push' && !contains(github.event.head_commit.message, '[keep-dev]')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

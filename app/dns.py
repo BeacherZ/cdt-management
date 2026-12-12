@@ -555,14 +555,19 @@ def reconcile(config: dict[str, str], force: bool = False) -> list[dict[str, Any
     if config.get("ddns_enabled") != "1":
         return []
 
+    from . import eip  # 延迟导入：eip 反过来要用本模块
+
     sync_registry(config)
     servers = _servers()
+    blocked = eip.pending_ids(critical=True)
     now_ts = time.time()
     results: list[dict[str, Any]] = []
 
     for row in repo.list_dns_records():
         kind = row.get("target_kind") or ""
-        if not kind:
+        target_id = int(row.get("target_id") or 0)
+        if not kind or eip.target_pending(kind, target_id, blocked):
+            # 目标正在换 EIP：它的 IP 正在变，这时候同步只会写进中间态
             continue
         record = str(row["record"])
         target = target_info(kind, int(row.get("target_id") or 0), servers, now_ts)

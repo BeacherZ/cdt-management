@@ -27,6 +27,7 @@ import type {
 import Auth from './components/Auth'
 import DashboardView from './components/DashboardView'
 import KeepaliveView from './components/KeepaliveView'
+import EipDialog from './components/EipDialog'
 import KeepaliveDialog from './components/KeepaliveDialog'
 import ServersView from './components/ServersView'
 import ShiftView from './components/ShiftView'
@@ -188,6 +189,7 @@ export default function App() {
     group: null,
   })
   const [keepalivePicker, setKeepalivePicker] = useState(false)
+  const [eipDialog, setEipDialog] = useState<{ server: Server } | null>(null)
   // 单机保活设置页：新建时带 server，编辑时带 item
   const [keepaliveDialog, setKeepaliveDialog] = useState<{
     server: Server | null
@@ -439,6 +441,38 @@ export default function App() {
         await del(`/api/v1/servers/${server.id}`)
         await loadAll()
         toast('实例已删除', 'success')
+      },
+    })
+  }
+
+  /** 退回旧 IP：把旧 EIP 绑回去、新 EIP 释放掉（只对「保留旧 IP」的换法有效） */
+  function rollbackEip(server: Server) {
+    setConfirmBox({
+      title: '退回旧 IP',
+      message: `把「${server.label}」退回 ${server.eip?.old_ip || '旧 IP'}？`,
+      hint: '会先解绑当前 IP，再把旧 IP 绑回去并改回解析，本次换上的新 IP 随后释放。整个过程有几十秒空窗。',
+      confirmText: '退回旧 IP',
+      failText: '退回失败',
+      run: async () => {
+        await post(`/api/v1/servers/${server.id}/replace-eip/rollback`)
+        await loadAll()
+        toast('正在退回旧 IP，完成后会推送通知', 'success')
+      },
+    })
+  }
+
+  /** 释放保留着的旧 IP，结束这次更换 */
+  function releaseOldEip(server: Server) {
+    setConfirmBox({
+      title: '释放旧 IP',
+      message: `释放保留的旧 IP ${server.eip?.old_ip || ''}？`,
+      hint: '释放后无法找回，也不能再退回旧 IP。当前在用的新 IP 不受影响。',
+      confirmText: '释放旧 IP',
+      failText: '释放失败',
+      run: async () => {
+        await post(`/api/v1/servers/${server.id}/replace-eip/release-old`)
+        await loadAll()
+        toast('正在释放旧 IP，完成后会推送通知', 'success')
       },
     })
   }
@@ -908,6 +942,9 @@ export default function App() {
             onAction={(server, action) => serverAction(server.id, action)}
             onBilling={serverBilling}
             onReorder={reorderServers}
+            onReplaceEip={(server) => setEipDialog({ server })}
+            onRollbackEip={rollbackEip}
+            onReleaseOldEip={releaseOldEip}
             onAddToKeepalive={(server) => {
               if (keepaliveIds.has(server.id)) {
                 toast('这台已经在单机保活里了', 'info')
@@ -1086,6 +1123,18 @@ export default function App() {
           onClose={() => setKeepaliveDialog(null)}
           onSaved={(message) => {
             setKeepaliveDialog(null)
+            void loadAll()
+            toast(message, 'success')
+          }}
+        />
+      )}
+
+      {eipDialog && (
+        <EipDialog
+          server={eipDialog.server}
+          onClose={() => setEipDialog(null)}
+          onDone={(message) => {
+            setEipDialog(null)
             void loadAll()
             toast(message, 'success')
           }}

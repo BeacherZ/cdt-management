@@ -179,7 +179,7 @@ def _resolve_zone_id(headers: dict[str, str], config: dict[str, str], record: st
 
 
 def _find_record(
-    headers: dict[str, str], zone_id: str, record: str
+    headers: dict[str, str], zone_id: str, record: str, *, unique: bool = False,
 ) -> tuple[str, str] | None:
     """查询记录，返回 (记录 ID, 当前指向的 IP)。
 
@@ -197,9 +197,72 @@ def _find_record(
         return None
     payload = response.json()
     if payload.get("success") and payload.get("result"):
-        item = payload["result"][0]
+        items = payload["result"]
+        # unique：换 EIP 时必须确认只有一条 A 记录，多条时不能瞎挑一条改
+        if unique and (len(items) != 1 or (payload.get("result_info") or {}).get("total_count", 1) != 1):
+            raise ValueError(f"{record} 有多条 A 记录，无法安全切换 EIP")
+        item = items[0]
         return str(item["id"]), str(item.get("content") or "")
     return None
+
+
+def snapshot_ip(config: dict[str, str], name: str, mock_ip: str) -> dict[str, str]:
+    """读取实际 A 记录及其标识，供 EIP 切换和断点恢复使用。"""
+    if settings.DRY_RUN:
+        return {"name": name, "ip": mock_ip, "record_id": "", "zone_id": ""}
+    _force_ipv4()
+    headers = _headers(config)
+    zone_id = _resolve_zone_id(headers, config, name)
+    record = _find_record(headers, zone_id, name, unique=True)
+    if record is None:
+        raise ValueError(f"无法读取 {name} 的 Cloudflare A 记录")
+    record_id, ip = record
+    return {"name": name, "ip": ip, "record_id": record_id, "zone_id": zone_id}
+
+
+def move_ip(
+    config: dict[str, str], record: dict[str, str], previous: str, ip: str, mock_ip: str,
+) -> str:
+    """只移动这条 A 记录的 IP，保留 TTL、代理设置等属性。返回最后确认的指向。
+
+    previous 是「动手之前它指向哪」：读回来不等于 previous 就说明别人已经改过，
+    这时候不再覆盖，直接把实际值交回给调用方判断。
+    """
+    if settings.DRY_RUN:
+        return ip if mock_ip in (previous, ip) else mock_ip
+    _force_ipv4()
+    headers = _headers(config)
+    url = f"{API}/zones/{record['zone_id']}/dns_records/{record['record_id']}"
+    last_error = ""
+    for attempt in range(3):
+        try:
+            response = requests.get(url, headers=headers, timeout=settings.HTTP_TIMEOUT)
+            response.raise_for_status()
+            payload = response.json()
+            result = payload.get("result") or {}
+            if (
+                not payload.get("success")
+                or str(result.get("name") or "").strip(".").lower() != record["name"].strip(".").lower()
+                or result.get("type") != "A" or not result.get("content")
+            ):
+                raise ValueError(f"{record['name']} 的 Cloudflare 记录已变更")
+            current = str(result["content"])
+            if current != previous:
+                return current
+            if attempt < 2:
+                response = requests.patch(
+                    url, headers=headers, json={"content": ip}, timeout=settings.HTTP_TIMEOUT,
+                )
+                response.raise_for_status()
+                payload = response.json()
+                if payload.get("success") and (payload.get("result") or {}).get("content") == ip:
+                    return ip
+                last_error = "Cloudflare 未确认写入"
+        except (ValueError, requests.RequestException) as exc:
+            last_error = str(exc)
+        if attempt < 2:
+            time.sleep(1)
+    raise ValueError(f"无法确认 {record['name']} 的 DNS 已更新（{last_error or '仍指向先前的 IP'}）")
 
 
 def sync(

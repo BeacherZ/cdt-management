@@ -5487,3 +5487,197 @@ body:has(.overlay) .main-area {
     display: none;
   }
 }
+
+/* ---------------------------------------------------------------- 更换 EIP */
+
+/* 四步条：编号 + 文案，当前步实心、走过的一步打勾。手机上折成两行也不挤 */
+.eip-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 14px;
+  padding: 0;
+  list-style: none;
+}
+.eip-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px 3px 4px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--panel-inset);
+}
+.eip-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--panel-solid);
+  border: 1px solid var(--line);
+  font-size: 11px;
+  color: var(--muted);
+}
+.eip-step.done {
+  color: var(--ink-soft);
+}
+.eip-step.done .eip-step-num {
+  background: var(--green-soft);
+  border-color: transparent;
+  color: var(--green);
+}
+.eip-step.on {
+  border-color: var(--accent-ring);
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-weight: 600;
+}
+.eip-step.on .eip-step-num {
+  background: var(--green);
+  border-color: transparent;
+  color: #fff;
+}
+
+/* 配置清单：两列对齐，值太长就省略号，完整值放 title */
+.eip-kv {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.eip-kv-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 7px 12px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.eip-kv-row:last-child {
+  border-bottom: none;
+}
+.eip-kv-row:nth-child(odd) {
+  background: var(--panel-inset);
+}
+.eip-kv-key {
+  flex: 0 0 40%;
+  color: var(--muted);
+}
+.eip-kv-value {
+  flex: 1 1 0;
+  min-width: 0;
+  text-align: right;
+  color: var(--ink-soft);
+  font-family: ui-monospace, Consolas, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 第 3 步的两个处置选项：整块可点，选中描边 + 淡绿底 */
+.eip-choices {
+  display: grid;
+  gap: 8px;
+}
+.eip-choice {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel-solid);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+.eip-choice:hover {
+  border-color: var(--line-strong);
+}
+.eip-choice.on {
+  border-color: var(--accent-ring);
+  background: var(--accent-soft);
+}
+.eip-choice-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--ink);
+}
+.eip-choice.on .eip-choice-head {
+  color: var(--green);
+}
+.eip-choice-body {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+.eip-choice-note {
+  font-size: 11px;
+  color: var(--muted-soft);
+}
+
+/* 执行中的进度：标题一行、IP 流向一行、日志最后 8 条 */
+.eip-progress-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.eip-ip-flow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.eip-log {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel-inset);
+  font-size: 12px;
+  color: var(--muted);
+  max-height: 168px;
+  overflow: auto;
+}
+.eip-log-row {
+  display: flex;
+  gap: 8px;
+  padding: 2px 0;
+  line-height: 1.5;
+}
+.eip-log-time {
+  flex: 0 0 auto;
+  font-family: ui-monospace, Consolas, monospace;
+  color: var(--muted-soft);
+}
+
+/* 卡片上的「旧 IP 已保留」行：一行文字 + 两个小按钮，不占额外卡片高度 */
+.eip-kept-row {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.eip-kept-text {
+  /* 占满一整行：让两个按钮在第二行并排，而不是一个按钮一行 */
+  flex: 1 1 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

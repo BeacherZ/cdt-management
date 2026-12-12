@@ -7,7 +7,7 @@ import logging
 import threading
 import time
 
-from . import aliyun, balance, billing, dns, messages, notify, repo, settings
+from . import aliyun, balance, billing, dns, eip, messages, notify, repo, settings
 from .shift import engine, keepalive_window, _timezone
 
 log = logging.getLogger("cdt-management.scheduler")
@@ -36,15 +36,22 @@ _shift_thread: threading.Thread | None = None
 # 整段切换都在等「接替那台什么时候 Running」，所以这条通道就是它的到位判定。
 _balance_thread: threading.Thread | None = None
 
+# 更换 EIP：独占通道。执行期间其他自动动作全部让路（共享闸门），
+# 避免对账/换班/均衡在「旧 IP 已解绑、新 IP 未绑上」的窗口里动这台实例。
+_eip_thread: threading.Thread | None = None
+
 # 「立刻跑一轮」的唤醒信号：让 _wait 不必睡满 interval
 _wake = threading.Event()
 
 
 def start() -> None:
-    global _thread, _confirm_thread, _shift_thread, _balance_thread
+    global _thread, _confirm_thread, _shift_thread, _balance_thread, _eip_thread
     if _thread is not None and _thread.is_alive():
         return
     _stop.clear()
+    if _eip_thread is None or not _eip_thread.is_alive():
+        _eip_thread = threading.Thread(target=_eip_loop, name="cdt-eip", daemon=True)
+        _eip_thread.start()
     _thread = threading.Thread(target=_loop, name="cdt-scheduler", daemon=True)
     _thread.start()
     if _confirm_thread is None or not _confirm_thread.is_alive():
@@ -76,6 +83,27 @@ def start() -> None:
 def stop() -> None:
     _stop.set()
     _wake.set()
+    eip.WAKE.set()
+
+
+def _eip_loop() -> None:
+    while not _stop.is_set():
+        try:
+            if eip.process_one():
+                continue
+        except Exception:  # noqa: BLE001
+            log.exception("EIP 后台任务异常")
+        # 1 秒一轮：EIP 任务常被对账/换班占着闸门，等到最后一个读者退出时
+        # shared() 会 WAKE，但中间那道缝很短，间隔太长就会一直错过
+        eip.WAKE.wait(1)
+        eip.WAKE.clear()
+
+
+def _automate(action, *args) -> None:
+    """自动动作走共享闸门：EIP 执行期间直接跳过，不抢实例。"""
+    with eip.shared() as allowed:
+        if allowed:
+            action(*args)
 
 
 def _next_tick(now: float, interval: int, offset: int) -> float:
@@ -122,24 +150,24 @@ def _loop() -> None:
     last_prune = 0.0
     while not _stop.is_set():
         try:
-            engine.reconcile_all()
+            _automate(engine.reconcile_all)
         except Exception:  # noqa: BLE001
             log.exception("对账轮次异常")
 
         # 流量均衡：每轮只读当班一台，到评估点才读全员，故不额外放大 CDT 调用量
         try:
-            balance.reconcile_all(repo.get_settings())
+            _automate(balance.reconcile_all, repo.get_settings())
         except Exception:  # noqa: BLE001
             log.exception("流量均衡对账异常")
 
         try:
-            _maybe_daily_report()
+            _automate(_maybe_daily_report)
         except Exception:  # noqa: BLE001
             log.exception("日报检查异常")
 
         # DNS：只在「目标在跑但解析对不上」时才真发请求，稳定状态零开销
         try:
-            dns.reconcile(repo.get_settings())
+            _automate(dns.reconcile, repo.get_settings())
         except Exception:  # noqa: BLE001
             log.exception("DNS 巡检异常")
 
@@ -190,7 +218,7 @@ def _shift_loop() -> None:
         if _stop.is_set():
             break
         try:
-            engine.reconcile_awaiting()
+            _automate(engine.reconcile_awaiting)
         except Exception:  # noqa: BLE001
             log.exception("换班加速对账异常")
 
@@ -206,7 +234,7 @@ def _balance_loop() -> None:
         if _stop.is_set():
             break
         try:
-            balance.reconcile_awaiting()
+            _automate(balance.reconcile_awaiting)
         except Exception:  # noqa: BLE001
             log.exception("流量均衡加速对账异常")
 
@@ -219,7 +247,7 @@ def _confirm_loop() -> None:
     """每 5 秒扫一遍「进行中、待确认目标状态」的事件，查实例状态、打完成标志。"""
     while not _stop.is_set():
         try:
-            _confirm_pending_events()
+            _automate(_confirm_pending_events)
         except Exception:  # noqa: BLE001
             log.exception("事件状态确认轮次异常")
         _stop.wait(EVENT_POLL_INTERVAL)
@@ -232,9 +260,13 @@ def _confirm_pending_events(now_ts: float | None = None) -> None:
     keepalive_ids: set[int] | None = None
     keepalive_schedules: dict[int, dict] | None = None
     local_now = dt.datetime.fromtimestamp(now, _timezone(config.get("timezone") or "Asia/Shanghai"))
+    # 换 EIP 的实例先别确认状态：切换窗口里读到的 IP/状态本来就是中间态
+    blocked = eip.pending_ids(critical=True)
     for event in repo.list_pending_events():
         event_id = int(event["id"])
         server_id = int(event.get("server_id") or 0)
+        if server_id in blocked:
+            continue
         pending = str(event.get("pending_status") or "").strip()
         pending_kind = str(event.get("pending_kind") or "").strip()
         if not server_id or not pending:

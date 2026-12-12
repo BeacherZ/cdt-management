@@ -10,6 +10,7 @@ import logging
 import math
 import threading
 import time
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,7 @@ from . import (
     billing,
     ddns,
     dns,
+    eip,
     messages,
     notify,
     owners,
@@ -569,6 +571,39 @@ def _keepalive_window(payload: dict[str, Any]) -> tuple[str, str, int, int]:
     return start_raw, end_raw, start_day, end_day
 
 
+def _eip_guard(handler):
+    """换 EIP 执行期间不接受并发的写操作：省得两边同时动同一台实例。"""
+
+    @wraps(handler)
+    def guarded(*args, **kwargs):
+        with eip.shared() as allowed:
+            if not allowed:
+                raise HTTPException(status_code=409, detail="正在更换 EIP，请稍后重试")
+            return handler(*args, **kwargs)
+
+    return guarded
+
+
+def _check_eip_server(server_id: int, *, include_cleanup: bool = False) -> None:
+    if server_id in eip.pending_ids(critical=not include_cleanup):
+        raise HTTPException(status_code=409, detail="此实例正在更换 EIP 或清理 EIP")
+
+
+def _check_eip_group(group: dict[str, Any] | None, members: list[int] | None = None) -> None:
+    blocked = eip.pending_ids(critical=True)
+    if eip.group_pending(group, blocked) or blocked.intersection(members or []):
+        raise HTTPException(status_code=409, detail="组内有实例正在更换 EIP")
+
+
+def _check_eip_dns(row: dict[str, Any] | None, kind: str = "", target_id: int = 0) -> None:
+    blocked = eip.pending_ids(critical=True)
+    saved = row or {}
+    if eip.target_pending(kind, target_id, blocked) or eip.target_pending(
+        str(saved.get("target_kind") or ""), int(saved.get("target_id") or 0), blocked,
+    ):
+        raise HTTPException(status_code=409, detail="域名关联的实例正在更换 EIP")
+
+
 def _managed_map() -> dict[int, dict[str, Any]]:
     """哪台服务器被哪个自动化流程接管。
 
@@ -642,6 +677,7 @@ def server_summary(
     server: dict[str, Any],
     managed: dict[int, dict[str, Any]] | None = None,
     dns_map: dict[int, list[str]] | None = None,
+    eip_states: dict[tuple[str, str], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     used = server.get("traffic_used")
     quota_raw = server.get("quota_gb")
@@ -678,6 +714,10 @@ def server_summary(
         "billing": billing.summary_of(server),
         # 绑定的 DNS 域名（可能有多条，用顿号连起来）；空串表示这台机器没占任何记录
         "dns_record": "、".join((dns_map or {}).get(int(server.get("id") or 0), [])),
+        # 更换 EIP 的最近一条任务：pending 时卡片禁用启停，old_kept 时给出「退回/释放」入口
+        "eip": (eip_states or {}).get(
+            (str(server.get("instance_id") or ""), str(server.get("region_id") or ""))
+        ),
     }
 
 
@@ -698,6 +738,7 @@ def _group_payload(
     run = repo.get_run(int(group["id"]), slot_key) or {} if picked else {}
     nxt = next_switch_at(group, now_ts)
     servers = {int(s["id"]): s for s in repo.list_servers()}
+    eip_states = eip.summaries()
 
     member_payload = []
     for member in group.get("members") or []:
@@ -717,7 +758,7 @@ def _group_payload(
                 "end_time": member.get("end_time") or "",
                 "enabled": bool(member["enabled"]),
                 "is_duty": int(member["server_id"]) == duty_id,
-                "server": server_summary(server, managed, (books or {}).get("servers"))
+                "server": server_summary(server, managed, (books or {}).get("servers"), eip_states)
                 if server
                 else None,
             }
@@ -861,6 +902,7 @@ def register(app: FastAPI) -> None:
         books = dns.record_books()
         # 卡片上的域名框：本机自己绑的 + 它所在换班组「当班时」的域名
         cards = dns.books_for_cards(now.timestamp(), books)
+        eip_states = eip.summaries()
 
         return {
             "now": now.isoformat(),
@@ -877,7 +919,7 @@ def register(app: FastAPI) -> None:
             "brand": settings.BRAND,
             "repo": settings.REPO,
             "servers": [
-                server_summary(s, managed, cards) for s in repo.list_servers()
+                server_summary(s, managed, cards, eip_states) for s in repo.list_servers()
             ],
             "keepalives": [
                 {
@@ -932,11 +974,24 @@ def register(app: FastAPI) -> None:
         managed = _managed_map()
         # 与 overview 一致：换班组绑定的域名只挂在「此刻当班」那台的卡片上
         cards = dns.books_for_cards()
-        return {"items": [server_summary(s, managed, cards) for s in repo.list_servers()]}
+        eip_states = eip.summaries()
+        return {"items": [server_summary(s, managed, cards, eip_states) for s in repo.list_servers()]}
 
     @app.post("/api/v1/servers")
+    @_eip_guard
     def save_server(request: Request, payload: dict[str, Any], user: str = Depends(require_admin)):  # noqa: ANN202, ARG001
         require_csrf(request)
+        server_id = int(payload.get("id") or 0)
+        if server_id in eip.pending_ids():
+            # 换 EIP 期间改这三项会让任务认不出实例，直接拒绝，其余字段照常可改
+            current = repo.get_server(server_id) or {}
+            access_key_id = str(payload.get("access_key_id") or "").strip() or current.get("access_key_id")
+            if access_key_id != current.get("access_key_id") or any(
+                str(payload.get(key) or "").strip() != current.get(key) for key in ("instance_id", "region_id")
+            ):
+                raise HTTPException(
+                    status_code=409, detail="公网 IP 操作收尾前不能修改 AccessKey ID、实例 ID 或地域",
+                )
         return {"id": repo.upsert_server(payload)}
 
     @app.post("/api/v1/servers/reorder")
@@ -962,8 +1017,10 @@ def register(app: FastAPI) -> None:
         return {"ok": True}
 
     @app.post("/api/v1/servers/{server_id}/refresh")
+    @_eip_guard
     def refresh_server(request: Request, server_id: int, user: str = Depends(require_admin)):  # noqa: ANN202, ARG001
         require_csrf(request)
+        _check_eip_server(server_id, include_cleanup=True)
         return engine.refresh(server_id)
 
     @app.post("/api/v1/servers/{server_id}/billing")
@@ -978,13 +1035,48 @@ def register(app: FastAPI) -> None:
         return snapshot
 
     @app.post("/api/v1/servers/{server_id}/actions/{action}")
+    @_eip_guard
     def server_action(request: Request, server_id: int, action: str, user: str = Depends(require_admin)):  # noqa: ANN202, ARG001
         require_csrf(request)
+        _check_eip_server(server_id)
         return engine.manual_action(server_id, action)
 
     @app.get("/api/v1/servers/{server_id}/samples")
     def server_samples(server_id: int, hours: int = 72, user: str = Depends(require_admin)):  # noqa: ANN202, ARG001
         return {"items": repo.list_samples(server_id, max(1, min(hours, 720)))}
+
+    # -- 更换 EIP -------------------------------------------------------
+    # 预览只打一次阿里云接口、自己吞超时，所以永远 200：前端据 problem 字段提示重试，
+    # 不再靠 HTTP 502 报错（经 Cloudflare 隧道时 502 会让弹窗整个失败）。
+    @app.get("/api/v1/servers/{server_id}/replace-eip")
+    def eip_status(server_id: int, event_id: int = 0, user: str = Depends(require_admin)):  # noqa: ANN202, ARG001
+        return {"operation": eip.status(server_id, event_id)}
+
+    @app.get("/api/v1/servers/{server_id}/replace-eip/preview")
+    @_eip_guard
+    def eip_preview(server_id: int, force: int = 0, user: str = Depends(require_admin)):  # noqa: ANN202, ARG001
+        # force=1 用于「重新查询」：绕过 60 秒缓存，直接打一次阿里云
+        return eip.preview(server_id, force=bool(force))
+
+    @app.post("/api/v1/servers/{server_id}/replace-eip", status_code=202)
+    def replace_eip(request: Request, server_id: int, payload: dict[str, Any], user: str = Depends(require_admin)):  # noqa: ANN202, ARG001
+        require_csrf(request)
+        return {"operation": eip.enqueue(
+            server_id, str(payload.get("request_id") or ""), str(payload.get("expected_ip") or ""),
+            str(payload.get("confirmation") or ""), keep_old=bool(payload.get("keep_old")),
+        )}
+
+    @app.post("/api/v1/servers/{server_id}/replace-eip/rollback", status_code=202)
+    def rollback_eip(request: Request, server_id: int, user: str = Depends(require_admin)):  # noqa: ANN202, ARG001
+        """把旧 IP 绑回去、新 IP 释放掉（只对「保留旧 IP」的换法有效）。"""
+        require_csrf(request)
+        return {"operation": eip.request_rollback(server_id)}
+
+    @app.post("/api/v1/servers/{server_id}/replace-eip/release-old", status_code=202)
+    def release_old_eip(request: Request, server_id: int, user: str = Depends(require_admin)):  # noqa: ANN202, ARG001
+        """释放「保留下来」的旧 IP，结束这次更换。"""
+        require_csrf(request)
+        return {"operation": eip.request_release_old(server_id)}
 
     # -- 流量探针（vnstat，可选） ----------------------------------------
     # 这一组是**可选高级项**：不生成令牌的实例 probe_last_at 恒为 0，
@@ -1204,14 +1296,21 @@ def register(app: FastAPI) -> None:
         return {"ok": True}
 
     @app.post("/api/v1/keepalives/{keepalive_id}/toggle")
+    @_eip_guard
     def toggle_keepalive(request: Request, keepalive_id: int, payload: dict[str, Any], user: str = Depends(require_admin)):  # noqa: ANN202, ARG001
         require_csrf(request)
+        item = repo.get_keepalive(keepalive_id)
+        if item is None:
+            raise HTTPException(status_code=404, detail="保活配置不存在")
+        _check_eip_server(int(item["server_id"]))
         repo.set_keepalive_enabled(keepalive_id, bool(payload.get("enabled", True)))
         return {"ok": True}
 
     @app.delete("/api/v1/keepalives/{keepalive_id}")
+    @_eip_guard
     def remove_keepalive(request: Request, keepalive_id: int, user: str = Depends(require_admin)):  # noqa: ANN202, ARG001
         require_csrf(request)
+        _check_eip_server(int((repo.get_keepalive(keepalive_id) or {}).get("server_id") or 0))
         repo.delete_keepalive(keepalive_id)
         return {"ok": True}
 
@@ -1263,8 +1362,10 @@ def register(app: FastAPI) -> None:
         return engine.dissolve_group(group_id)
 
     @app.post("/api/v1/groups/{group_id}/switch")
+    @_eip_guard
     def switch_group(request: Request, group_id: int, user: str = Depends(require_admin)):  # noqa: ANN202, ARG001
         require_csrf(request)
+        _check_eip_group(repo.get_group(group_id))
         return {"result": engine.manual_switch(group_id)}
 
     # -- 流量均衡组 -----------------------------------------------------
@@ -1304,8 +1405,10 @@ def register(app: FastAPI) -> None:
         return balance.dissolve_group(group_id)
 
     @app.post("/api/v1/balances/{group_id}/switch")
+    @_eip_guard
     def switch_balance(request: Request, group_id: int, user: str = Depends(require_admin)):  # noqa: ANN202, ARG001
         require_csrf(request)
+        _check_eip_group(repo.get_balance_group(group_id))
         return {"result": balance.manual_switch(group_id)}
 
     @app.get("/api/v1/dns/options")
@@ -1368,6 +1471,7 @@ def register(app: FastAPI) -> None:
         target_id = int(payload.get("id") or 0)
         if kind and not target_id:
             raise ValueError("请选择绑定目标")
+        _check_eip_dns(None, kind, target_id)
         config = repo.get_settings()
         dns.sync_registry(config)
         # 绑定完立刻同步一次：用户刚把域名指过去，不该等下一轮巡检才生效
@@ -1376,6 +1480,7 @@ def register(app: FastAPI) -> None:
     @app.post("/api/v1/dns/records/{record}/sync")
     def sync_dns(request: Request, record: str, user: str = Depends(require_admin)):  # noqa: ANN202, ARG001
         require_csrf(request)
+        _check_eip_dns(repo.get_dns_record(record))
         config = repo.get_settings()
         if config.get("ddns_enabled") != "1":
             raise HTTPException(status_code=400, detail="DDNS 未启用，请先在设置里打开")
