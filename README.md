@@ -301,7 +301,6 @@ curl -fsSL https://raw.githubusercontent.com/BeacherZ/cdt-management/main/instal
 | `AliyunBSSReadOnlyAccess` | 账户余额、实例账单（缺了只是看不到费用，启停不受影响） |
 | `AliyunEIPFullAccess` | **换 IP 必需**：查 IP、分配、绑定、解绑、释放 |
 | `AliyunCommonBandwidthPackageFullAccess` | 旧 IP 在共享带宽包里才要：读包、加 IP、移 IP |
-| `AliyunVPCFullAccess` | 不需要。它的策略里只有 VPC / 交换机 / 路由 / 云企业网，**没有 EIP 和共享带宽包**，替代不了上面两条 |
 
 - 国内站和国际站的 AK 不通用，一台实例一套凭据
 - RAM 控制台：[国内站](https://ram.console.aliyun.com/users) · [国际站](https://ram.console.alibabacloud.com/users)
