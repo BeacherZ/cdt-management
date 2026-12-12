@@ -189,13 +189,14 @@ class EIPReplacement(unittest.TestCase):
         self.assertEqual(plan["fields"]["线路"], "BGP")
         self.assertEqual(plan["fields"]["公网计费"], "按流量")
         self.assertEqual(plan["fields"]["共享带宽包"], "未加入")
+        self.assertEqual(plan["fields"]["共享带宽包带宽"], "—")
         # 核对配置固定 12 项，两列正好 6 行；顺序按「身份 → 地域 → 网络 → 计费 → 带宽 → 归属」
         self.assertEqual(len(plan["fields"]), 12)
         self.assertEqual(
             list(plan["fields"]),
             [
-                "IP 资源 ID", "资源名称", "地域", "线路", "网络类型", "绑定模式",
-                "付费方式", "公网计费", "峰值带宽", "EIP 独立带宽", "共享带宽包", "资源组",
+                "IP 资源 ID", "资源组", "地域", "线路", "网络类型", "绑定模式",
+                "付费方式", "公网计费", "峰值带宽", "EIP 独立带宽", "共享带宽包", "共享带宽包带宽",
             ],
         )
         self.assertEqual(plan["fields"]["EIP 独立带宽"], "200 Mbps")
@@ -205,8 +206,11 @@ class EIPReplacement(unittest.TestCase):
         package_id = self.prepare_package()
         shared = eip.preview(self.server_id, force=True)
         self.assertEqual(shared["bandwidth_package_id"], package_id)
-        self.assertEqual(shared["fields"]["共享带宽包"], f"{package_id}（峰值 2000 Mbps）")
-        self.assertEqual(shared["fields"]["EIP 独立带宽"], "5 Mbps（入包后由包决定）")
+        self.assertEqual(shared["fields"]["共享带宽包"], package_id)
+        # 两行带宽都读旧 IP：峰值是包带宽，独立带宽是这条 IP 自己的（新 IP 按它申请）
+        self.assertEqual(shared["fields"]["共享带宽包带宽"], "2000 Mbps")
+        self.assertEqual(shared["fields"]["峰值带宽"], "2000 Mbps")
+        self.assertEqual(shared["fields"]["EIP 独立带宽"], "200 Mbps")
         # 包内也是 12 项，不能因为多了包的信息就多出一行落单
         self.assertEqual(len(shared["fields"]), 12)
         self.assertEqual(shared["confirmation"], self.reviewed)
@@ -269,8 +273,8 @@ class EIPReplacement(unittest.TestCase):
 
         def allocate(account, profile, name, token):
             nonlocal new_id
-            # 包内 IP 不按包带宽 / 二级限速申请，用最小默认值，入包后带宽由包决定
-            self.assertEqual(profile["Bandwidth"], eip.DEFAULT_BANDWIDTH)
+            # 新 IP 照旧 IP 的模板：独立带宽 = 旧 IP 自己的 200M（不是包带宽 2000M）
+            self.assertEqual(profile["Bandwidth"], "200")
             commands.append("allocate")
             new_id = real_allocate(account, profile, name, token)
             return new_id
@@ -335,7 +339,7 @@ class EIPReplacement(unittest.TestCase):
     def test_shared_package_bandwidth_change_keeps_confirmation_valid(self):
         """包内 IP 的 Bandwidth 是包带宽的投影：变了也不影响申请规格，不用重新确认。
 
-        换 IP 时不调包带宽，新 IP 用默认独立带宽入包，入包后峰值自然等于包带宽。
+        换 IP 时不调包带宽，新 IP 按旧 IP 自己的 EipBandwidth 申请、入包后峰值自然等于包带宽。
         """
         package_id = self.prepare_package()
         self.submit()

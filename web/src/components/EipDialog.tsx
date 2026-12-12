@@ -315,12 +315,10 @@ export default function EipDialog({ server, onClose, onDone }: Props) {
             ))}
           </div>
           <div className="hint">
+            新 IP 完全照旧 IP 的模板申请：独立带宽、线路、计费方式、资源组都跟旧 IP 一致。
             {preview?.bandwidth_package_id
-              ? '新 IP 先按最小独立带宽申请，再只做一件事：加入原共享带宽包。'
-                + '不拉独立带宽、也不改共享带宽包本身的带宽，入包后峰值由包决定；'
-                + '线路、计费方式、资源组保持一致。'
-              : '新 IP 按旧 IP 的独立带宽申请（旧 IP 是 200 Mbps 就是 200 Mbps），'
-                + '不会新建或改动任何共享带宽包；线路、计费方式、资源组也保持一致。'}
+              ? `旧 IP 在共享带宽包 ${preview.bandwidth_package_id} 里，新 IP 申请完也加入同一个包，包本身的带宽不动。`
+              : '旧 IP 没有加入共享带宽包，新 IP 也不加入。'}
           </div>
           <div style={{ marginTop: 8 }}>
             <button className="btn ghost sm" onClick={() => void load(true)} disabled={loading}>

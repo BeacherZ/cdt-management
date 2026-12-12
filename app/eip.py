@@ -31,9 +31,6 @@ ALLOCATION_LOOKUP_WINDOW = 600
 PREVIEW_TIMEOUT = 6
 PREVIEW_BUDGET = 8
 PREVIEW_CACHE = 60
-# 共享带宽包内的 IP：带宽由包统一分配，申请新 IP 时只用最小默认值。
-# 不要按包带宽（国内最高 2G、海外 1G）或包内二级限速去申请 —— 账号风控会直接拒。
-DEFAULT_BANDWIDTH = "5"
 WAKE = threading.Event()
 
 _preview_cache: dict[int, tuple[float, dict[str, Any]]] = {}
@@ -296,8 +293,8 @@ def _event_title(job: dict[str, Any], success: bool) -> str:
 def _bandwidth_text(data: dict[str, Any]) -> str:
     """带宽行：独立 IP 写自己的带宽，包内写共享带宽包的峰值。
 
-    包内的新 IP 是按默认独立带宽申请的，入包后峰值等于包带宽，
-    所以这里报包的数字，别把申请时那个默认值写出去。
+    新 IP 是照旧 IP 的模板申请的（独立带宽一样、是否入包也一样），
+    包内入包后对外峰值就是包带宽，所以这里报包的数字。
     """
     if str(data.get("bandwidth_package_id") or ""):
         peak = str(data.get("package_bandwidth") or "")
@@ -433,14 +430,11 @@ def _profile(row: dict) -> dict[str, str]:
         raise ValueError("当前 IP 含有二级限速、保护或其他高级配置，暂不支持更换")
     if row.get("ChargeType") != "PostPaid" or row.get("InternetChargeType") != "PayByTraffic":
         raise ValueError("仅支持后付费、按流量计费的 IP")
-    # 带宽只有两条路，别混：
-    # ① 旧 IP 是独立 IP（没入共享带宽包）—— 新 IP 直接按旧 IP 的 Bandwidth 申请
-    #    （旧 IP 200M 就申请 200M），全程不碰任何共享带宽包，既不新建也不加入。
-    # ② 旧 IP 已在共享带宽包里 —— 新 IP 用最小默认带宽申请，之后只做「加入原包」
-    #    这一个动作：不按包带宽（国内 2G / 海外 1G，会撞风控）拉独立带宽，
-    #    也不调用任何修改包带宽的接口。
+    # 新 IP 完全照旧 IP 的模板来：独立带宽取旧 IP 自己的带宽 —— 独立 IP 读 `Bandwidth`，
+    # 包内读 `EipBandwidth`（这条 IP 自身的带宽，不是包带宽）；是否入包也跟着旧 IP 走。
+    # 只读不写：包带宽永远不调（国内 2G / 海外 1G，拉高会撞账号风控）。
     if row.get("BandwidthPackageId"):
-        bandwidth = DEFAULT_BANDWIDTH
+        bandwidth = str(row.get("EipBandwidth") or row.get("Bandwidth") or "")
     else:
         bandwidth = str(row.get("Bandwidth") or "")
     isp = str(row.get("ISP") or "")
@@ -515,10 +509,12 @@ def _preview_fields(account: dict, old: dict) -> dict[str, str]:
     """核对配置的 12 项，固定 12 条、两列正好 6 行。
 
     条数固定不是为了好看：条件字段会让最后一行落单，两列网格就歪了。
-    所以「资源名称」没名字也写「未命名」，共享带宽峰值并进「共享带宽包」，
-    公网地址池 / 安全防护 / 释放保护这些「本来就不支持更换」的配置不进清单
-    （它们会先在 `_profile` 里被拦下，预览直接显示 problem）。
+    所以「共享带宽包带宽」没入包也占一格写「—」，公网地址池 / 安全防护 / 释放保护
+    这些「本来就不支持更换」的配置不进清单（它们会先在 `_profile` 里被拦下）。
 
+    两行带宽都读旧 IP 的值，因为新 IP 就是照旧 IP 的模板申请：
+    - 峰值带宽：独立 IP 是它自己的带宽；包内是共享带宽包的带宽。
+    - EIP 独立带宽：这条 IP 自身的带宽（包内读 `EipBandwidth`），新 IP 按这个值申请。
     只用 IP 自带字段：预览为了避开隧道 502 不查带宽包详情，包带宽取
     `BandwidthPackageBandwidth`（DescribeEipAddresses 会一起返回）。
     """
@@ -529,27 +525,21 @@ def _preview_fields(account: dict, old: dict) -> dict[str, str]:
     bandwidth = str(old.get("Bandwidth") or "")
     package_id = str(old.get("BandwidthPackageId") or "")
     package_bandwidth = str(old.get("BandwidthPackageBandwidth") or "")
+    if package_id:
+        # 入包后对外峰值就是包带宽
+        peak = f"{package_bandwidth} Mbps" if package_bandwidth else "未返回"
+        own_bandwidth = str(old.get("EipBandwidth") or bandwidth or "")
+    else:
+        peak = f"{bandwidth} Mbps" if bandwidth else "未返回"
+        own_bandwidth = bandwidth
     charge_labels = {"PostPaid": "后付费", "PrePaid": "预付费"}
     internet_labels = {
         "PayByTraffic": "按流量", "PayByBandwidth": "按带宽",
         "PayBy95": "增强型 95 计费", "PayByDominantTraffic": "按主流量",
     }
-    # 带宽两行按两种场景各写各的：
-    # 独立 IP —— 新 IP 直接按旧 IP 的带宽申请，两个数字相同；
-    # 包内 IP —— 峰值由包决定（申请时只给最小默认值），独立带宽那行写实际申请值。
-    if package_id:
-        peak = "由共享带宽包决定（不调整）"
-        own_bandwidth = f"{DEFAULT_BANDWIDTH} Mbps（入包后由包决定）"
-        package_text = (
-            f"{package_id}（峰值 {package_bandwidth} Mbps）" if package_bandwidth else package_id
-        )
-    else:
-        peak = f"{bandwidth} Mbps" if bandwidth else "未返回"
-        own_bandwidth = peak
-        package_text = "未加入"
     fields = {
         "IP 资源 ID": str(old["AllocationId"]),
-        "资源名称": str(old.get("Name") or "未命名"),
+        "资源组": str(old.get("ResourceGroupId") or "未返回"),
         "地域": account["region_id"],
         "线路": str(old.get("ISP") or "未返回"),
         "网络类型": display(old.get("Netmode"), {"public": "公网"}, "公网"),
@@ -557,9 +547,9 @@ def _preview_fields(account: dict, old: dict) -> dict[str, str]:
         "付费方式": display(old.get("ChargeType"), charge_labels),
         "公网计费": display(old.get("InternetChargeType"), internet_labels),
         "峰值带宽": peak,
-        "EIP 独立带宽": own_bandwidth,
-        "共享带宽包": package_text,
-        "资源组": str(old.get("ResourceGroupId") or "未返回"),
+        "EIP 独立带宽": f"{own_bandwidth} Mbps" if own_bandwidth else "未返回",
+        "共享带宽包": package_id or "未加入",
+        "共享带宽包带宽": f"{package_bandwidth} Mbps" if package_id and package_bandwidth else "—",
     }
     return fields
 
@@ -776,12 +766,13 @@ def _switch(job: dict[str, Any], account: dict) -> None:
     _save(
         job, "allocating", name=name, allocation_started=int(time.time()),
         bandwidth_package_id=package_id,
-        # 带宽只作展示：独立 IP 跟旧 IP 走，包内用默认值、入包后由包决定
+        # 带宽只作展示：新 IP 按旧 IP 自己的独立带宽申请，是否入包也跟着旧 IP 走
         bandwidth=str(profile["Bandwidth"]),
         package_bandwidth=str((package or {}).get("Bandwidth") or ""),
     )
     spec = (
-        f"入包后由共享带宽包 {package_id} 决定 / {profile['ISP']} / 按流量计费"
+        f"{profile['Bandwidth']} Mbps，申请完加入共享带宽包 {package_id} / "
+        f"{profile['ISP']} / 按流量计费"
         if package_id
         else f"{profile['Bandwidth']} Mbps / {profile['ISP']} / 按流量计费"
     )
