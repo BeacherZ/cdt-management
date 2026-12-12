@@ -298,7 +298,7 @@ def _bandwidth_text(data: dict[str, Any]) -> str:
     """
     if str(data.get("bandwidth_package_id") or ""):
         peak = str(data.get("package_bandwidth") or "")
-        return f"已加入共享带宽 {peak} Mbps" if peak else "已加入共享带宽"
+        return f"共享带宽包 {peak} Mbps" if peak else "共享带宽包"
     bandwidth = str(data.get("bandwidth") or "")
     return f"EIP 独立带宽 {bandwidth} Mbps" if bandwidth else ""
 

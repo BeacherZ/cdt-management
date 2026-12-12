@@ -902,12 +902,12 @@ class KeepOldFlow(unittest.TestCase):
         shared = messages.eip_replace(
             "IP 更换成功", "测试机", instance_id="i-test", region_id="cn-hongkong",
             from_ip="1.1.1.1", to_ip="2.2.2.2", ip="2.2.2.2",
-            bandwidth="已加入共享带宽 2000 Mbps", old_state="已释放",
+            bandwidth="共享带宽包 2000 Mbps", old_state="已释放",
         )
-        self.assertIn("┃ 📶 带宽：已加入共享带宽 2000 Mbps", shared.text)
+        self.assertIn("┃ 📶 带宽：共享带宽包 2000 Mbps", shared.text)
         self.assertEqual(eip._bandwidth_text({"bandwidth": "5", "bandwidth_package_id": "cbwp-1",
                                              "package_bandwidth": "2000"}),
-                         "已加入共享带宽 2000 Mbps")
+                         "共享带宽包 2000 Mbps")
         self.assertEqual(eip._bandwidth_text({"bandwidth": "200"}), "EIP 独立带宽 200 Mbps")
         # DDNS 文案跟换班 / 均衡 / 保活同一套，不带域名条数
         self.assertEqual(eip._ddns_text({"dns_outcomes": {"a.example.com": ""}}), "✅ 已同步")
