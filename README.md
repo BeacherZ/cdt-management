@@ -298,23 +298,17 @@ curl -fsSL https://raw.githubusercontent.com/BeacherZ/cdt-management/main/instal
 
 ## 🔑阿里云 RAM 权限
 
-完整使用需给当前用户添加以下三种 RAM 权限（RAM 访问控制 → 身份管理 → 用户 → 权限管理）：
+完整使用需给当前用户添加以下 RAM 权限（RAM 访问控制 → 身份管理 → 用户 → 权限管理）：
 
 | RAM 权限 | 用在哪 |
 | --- | --- |
 | `AliyunECSFullAccess` | 查实例、开机、停机（含节省停机） |
-| `AliyunCDTReadOnlyAccess` | 读当月 CDT 公网流量 |
-| `AliyunBSSReadOnlyAccess` | 账户余额、实例账单 |
+| `AliyunCDTReadOnlyAccess` | 读当月 CDT 公网流量（缺了整轮对账失败，必须给） |
+| `AliyunBSSReadOnlyAccess` | 账户余额、实例账单（缺了只是看不到费用，启停不受影响） |
 | `AliyunEIPFullAccess` | 更换 EIP：查询、分配、绑定、解绑、释放 |
 | `AliyunCommonBandwidthPackageFullAccess` | 只有 EIP 挂在共享带宽包里才需要 |
+| `AliyunVPCFullAccess` | 可选，VPC 层兜底；**不能**代替上面 EIP / 共享带宽包两条 |
 
-> `AliyunVPCFullAccess` **不能**代替后两条：它的策略内容只覆盖 Vpc / VSwitch / RouteTable / Cen 等，
-> 既没有 `vpc:*Eip*`，也没有 `vpc:*CommonBandwidthPackage*`。只加 VPC 全权限时，换 EIP 会报
-> `Forbidden.RAM: vpc:DescribeEipAddresses`；只加 EIP 全权限、EIP 又在共享带宽包里时，会报
-> `Forbidden.RAM: vpc:DescribeCommonBandwidthPackages`。换 IP 时新 IP 要先加进原带宽包、旧 IP 再移出。
-
-- 少了 CDT 这组，整轮对账都会失败（不是流量显示为空），必须给
-- 少了 BSS 这组，只是费用和余额看不到，启停不受影响
 - 国内站和国际站的 AK 不通用，一台实例一套凭据
 - RAM 控制台：[国内站](https://ram.console.aliyun.com/users) · [国际站](https://ram.console.alibabacloud.com/users)
 
