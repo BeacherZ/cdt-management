@@ -314,11 +314,15 @@ export default function EipDialog({ server, onClose, onDone }: Props) {
               </div>
             ))}
           </div>
+          {/* 两句分开写：第一句讲照抄哪些配置，第二句只讲共享带宽包怎么跟。
+              包名不写进来 —— 一长串 cbwp-xxx 会把整句挤成两行，也不影响判断。 */}
           <div className="hint">
-            新 IP 完全照旧 IP 的模板申请：独立带宽、线路、计费方式、资源组都跟旧 IP 一致。
-            {preview?.bandwidth_package_id
-              ? `旧 IP 在共享带宽包 ${preview.bandwidth_package_id} 里，新 IP 申请完也加入同一个包，包本身的带宽不动。`
-              : '旧 IP 没有加入共享带宽包，新 IP 也不加入。'}
+            <div>新 IP 配置完全参照旧 IP 的模板：独立带宽、线路、计费方式、加入的共享带宽包、资源组都跟旧 IP 一致。</div>
+            <div>
+              {preview?.bandwidth_package_id
+                ? '旧 IP 在共享带宽包里，新 IP 申请完也加入同一个包，包本身的带宽不动。'
+                : '旧 IP 没有加入共享带宽包，新 IP 也不加入。'}
+            </div>
           </div>
           <div style={{ marginTop: 8 }}>
             <button className="btn ghost sm" onClick={() => void load(true)} disabled={loading}>
