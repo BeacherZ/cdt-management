@@ -37,7 +37,7 @@ function newRequestId(): string {
  * 「按什么规格换」「换完旧 IP 怎么处理」。第 3 步的两个选项决定了结尾：
  * - 释放旧 IP：换完立刻释放，最省钱，但新 IP 不好用就回不去了
  * - 保留旧 IP：旧 IP 留在账号里（未绑定，闲置计费约 ¥0.02/小时），
- *   卡片上会出现「回退旧 IP / 释放旧 IP」两个按钮，随时可以退
+ *   卡片上会出现「回退 / 释放」两个按钮，随时可以退
  */
 export default function EipDialog({ server, onClose, onDone }: Props) {
   const [step, setStep] = useState(0)
@@ -153,8 +153,8 @@ export default function EipDialog({ server, onClose, onDone }: Props) {
                     failed
                       ? '更换 IP 失败，详情见事件'
                       : operation.old_kept
-                        ? 'IP 已更换，旧 IP 已保留，可随时回退'
-                        : 'IP 已更换',
+                        ? '更换 IP 成功，旧 IP 已保留，可随时回退'
+                        : '更换 IP 成功',
                   )
                 }
               >
@@ -178,7 +178,7 @@ export default function EipDialog({ server, onClose, onDone }: Props) {
           ) : (
             <LoaderCircle size={16} className="spin" />
           )}
-          <strong>{operation.event?.title || '正在更换 IP'}</strong>
+          <strong>{operation.event?.title || '更换 IP 进行中'}</strong>
         </div>
         <div className="eip-ip-flow">
           <span className="addr-chip">{operation.old_ip || preview?.old_ip || '—'}</span>
@@ -190,7 +190,7 @@ export default function EipDialog({ server, onClose, onDone }: Props) {
         {operation.old_kept && (
           <div className="hint">
             旧 IP {operation.old_ip} 未释放，仍挂在账号里（未绑定，按闲置计费）。
-            在实例卡片上可以「回退旧 IP」或「释放旧 IP」。
+            在实例卡片上可以「回退」或「释放」。
           </div>
         )}
         {operation.warning && (
@@ -356,8 +356,8 @@ export default function EipDialog({ server, onClose, onDone }: Props) {
                 {keepOld && <Check size={14} />}
               </span>
               <span className="eip-choice-body">
-                旧 IP 解绑但不释放，留在账号里当退路。之后在实例卡片上可以「回退旧 IP」
-                或「释放旧 IP」。
+                旧 IP 解绑但不释放，留在账号里当退路。之后在实例卡片上可以「回退」
+                或「释放」。
               </span>
               <span className="eip-choice-note">旧 IP 闲置计费约 ¥0.02/小时</span>
             </button>

@@ -839,8 +839,8 @@ class KeepOldFlow(unittest.TestCase):
         steps = [step["text"] for step in result["event"]["progress"]]
         self.assertIn(f"新 IP 已释放（{new_id}），回退完成", steps)
         self.assertEqual(steps[-1], f"新 IP 已释放（{new_id}），回退完成")
-        # 事件标题与通知标题同源：IP 回退成功，不再写「已退回旧 IP」
-        self.assertTrue(result["event"]["title"].startswith("IP 回退成功"))
+        # 事件标题与通知标题同源：回退 IP 成功，不再写「已退回旧 IP」
+        self.assertTrue(result["event"]["title"].startswith("回退 IP 成功"))
         self.assertEqual(swapped["new_ip"], new_id and swapped["new_ip"])
 
     def test_release_old_after_keep(self):
@@ -853,7 +853,7 @@ class KeepOldFlow(unittest.TestCase):
         self.assertIsNone(aliyun.describe_eip(self.account, allocation_id=self.old.eip_id))
         self.assertEqual(aliyun.get_instance(self.account).public_ip, new_ip)
         self.assertIn("已释放旧 IP", done["event"]["detail"])
-        self.assertTrue(done["event"]["title"].startswith("IP 释放成功"))
+        self.assertTrue(done["event"]["title"].startswith("释放 IP 成功"))
 
     def test_release_old_frees_shared_package_member(self):
         package_id = EIPReplacement.prepare_package(self)
@@ -879,20 +879,20 @@ class KeepOldFlow(unittest.TestCase):
         )
 
     def test_event_and_notification_titles_are_unified(self):
-        """事件标题和通知标题同一个来源：IP 更换成功 / 回退成功 / 释放成功。"""
-        self.assertEqual(eip._event_title({"data": {}}, True), "IP 更换成功")
-        self.assertEqual(eip._event_title({"data": {}}, False), "IP 更换失败")
-        self.assertEqual(eip._event_title({"data": {"action": "rollback"}}, True), "IP 回退成功")
-        self.assertEqual(eip._event_title({"data": {"action": "rollback"}}, False), "IP 回退失败")
-        self.assertEqual(eip._event_title({"data": {"action": "release"}}, True), "IP 释放成功")
+        """事件标题和通知标题同一个来源：更换 IP 成功 / 回退 IP 成功 / 释放 IP 成功。"""
+        self.assertEqual(eip._event_title({"data": {}}, True), "更换 IP 成功")
+        self.assertEqual(eip._event_title({"data": {}}, False), "更换 IP 失败")
+        self.assertEqual(eip._event_title({"data": {"action": "rollback"}}, True), "回退 IP 成功")
+        self.assertEqual(eip._event_title({"data": {"action": "rollback"}}, False), "回退 IP 失败")
+        self.assertEqual(eip._event_title({"data": {"action": "release"}}, True), "释放 IP 成功")
 
         note = messages.eip_replace(
-            "IP 更换成功", "测试机", instance_id="i-test", region_id="cn-hongkong",
+            "更换 IP 成功", "测试机", instance_id="i-test", region_id="cn-hongkong",
             from_ip="1.1.1.1", to_ip="2.2.2.2", ip="2.2.2.2",
             ddns="✅ 已同步", bandwidth="EIP 独立带宽 200 Mbps",
             peer_label="旧 IP", peer_ip="1.1.1.1", peer_state="已保留",
         )
-        self.assertEqual(note.title, "CDT IP 更换成功报告（实例：测试机）")
+        self.assertEqual(note.title, "CDT 更换 IP 成功报告（实例：测试机）")
         self.assertIn("🌐", note.text)
         self.assertIn("1.1.1.1 → 2.2.2.2", note.text)
         self.assertIn("┃ 📦 实例：", note.text)
@@ -909,7 +909,7 @@ class KeepOldFlow(unittest.TestCase):
 
         # 包内报包带宽，不把申请用的默认独立带宽写出去
         shared = messages.eip_replace(
-            "IP 更换成功", "测试机", instance_id="i-test", region_id="cn-hongkong",
+            "更换 IP 成功", "测试机", instance_id="i-test", region_id="cn-hongkong",
             from_ip="1.1.1.1", to_ip="2.2.2.2", ip="2.2.2.2",
             bandwidth="共享带宽包 2000 Mbps",
             peer_label="旧 IP", peer_ip="1.1.1.1", peer_state="已释放",
@@ -985,7 +985,7 @@ class KeepOldFlow(unittest.TestCase):
         self.assertEqual(eip._peer({"old_ip": "1.1.1.1"}, False), ("", "", ""))
 
         note = messages.eip_replace(
-            "IP 回退成功", "测试机", from_ip="2.2.2.2", to_ip="1.1.1.1", ip="1.1.1.1",
+            "回退 IP 成功", "测试机", from_ip="2.2.2.2", to_ip="1.1.1.1", ip="1.1.1.1",
             ddns="✅ 已同步", bandwidth="共享带宽包 1000 Mbps",
             peer_label="新 IP", peer_ip="2.2.2.2", peer_state="已释放",
         )

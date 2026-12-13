@@ -322,17 +322,19 @@ def _ddns_brief(data: dict[str, Any]) -> str:
 
 
 def _event_title(job: dict[str, Any], success: bool) -> str:
-    """事件与通知共用的标题：IP 更换成功 / IP 回退成功 / IP 释放成功……
+    """事件与通知共用的标题：更换 IP 成功 / 回退 IP 成功 / 释放 IP 成功……
 
-    以前失败一律写「更换 IP 失败」、回退成功写「已回退旧 IP」，同一件事在事件列表
-    和通知里是两套说法。现在按动作 + 结果拼，两边一字不差；对外只说「IP」，不写 EIP。
+    命名固定成「动作 + IP + 结果」，跟 README 的功能名（一键更换 IP）和弹窗标题
+    （更换 IP / 回退 IP / 释放 IP）同一个词序。以前写「IP 更换成功」，同一件事在
+    事件列表、通知、弹窗里三种词序；再早失败一律「更换 IP 失败」、回退成功写
+    「已回退旧 IP」。对外只说「IP」，不写 EIP。
     """
     action = str(job["data"].get("action") or "")
     if action == "rollback":
-        return "IP 回退成功" if success else "IP 回退失败"
+        return "回退 IP 成功" if success else "回退 IP 失败"
     if action == "release":
-        return "IP 释放成功" if success else "IP 释放失败"
-    return "IP 更换成功" if success else "IP 更换失败"
+        return "释放 IP 成功" if success else "释放 IP 失败"
+    return "更换 IP 成功" if success else "更换 IP 失败"
 
 
 def _bandwidth_text(data: dict[str, Any]) -> str:
@@ -446,9 +448,9 @@ def _defer(job: dict[str, Any], config: dict[str, str], warning: str, *, seconds
     _step(job, warning)
     repo.update_event(job["event_id"], level="warning")
     if first:
-        # 标题跟着动作走：回退卡住时写「IP 更换等待恢复」，用户会以为是另一件事
+        # 标题跟着动作走：回退卡住时写「更换 IP 等待恢复」，用户会以为是另一件事
         verb = {"rollback": "回退", "release": "释放"}.get(str(job["data"].get("action") or ""), "更换")
-        _notify(job, f"IP {verb}等待恢复", warning, config, success=False)
+        _notify(job, f"{verb} IP 等待恢复", warning, config, success=False)
 
 
 def _wait(label: str, check):
@@ -1114,7 +1116,7 @@ def _kept_source(server_id: int) -> tuple[dict[str, Any], dict[str, Any]]:
 
 
 def _start_action(server_id: int, stage: str, title: str) -> dict[str, Any]:
-    """回退旧 IP / 释放旧 IP 都新起一条任务，复用原任务的 IP 与解析快照。"""
+    """回退 IP / 释放 IP 都新起一条任务，复用原任务的 IP 与解析快照。"""
     job, data = _kept_source(server_id)
     server = repo.get_server(server_id)
     if server is None:
@@ -1152,11 +1154,11 @@ def _start_action(server_id: int, stage: str, title: str) -> dict[str, Any]:
 
 
 def request_rollback(server_id: int) -> dict[str, Any]:
-    return _start_action(server_id, "rollback_old", "回退旧 IP 进行中")
+    return _start_action(server_id, "rollback_old", "回退 IP 进行中")
 
 
 def request_release_old(server_id: int) -> dict[str, Any]:
-    return _start_action(server_id, "release_old", "释放旧 IP 进行中")
+    return _start_action(server_id, "release_old", "释放 IP 进行中")
 
 
 def _rollback_kept(job: dict[str, Any], account: dict, config: dict[str, str]) -> None:
@@ -1256,7 +1258,7 @@ def _release_kept(job: dict[str, Any], account: dict, config: dict[str, str]) ->
         _step(job, f"正在释放旧 IP（{old_id}）")
         _release(account, old_id)
         _step(job, f"旧 IP 已释放（{old_id}），本次更换已结束")
-    _save(job, warning="", old_kept=False, released=old_id, summary=f"已释放旧 IP {old_ip}", title="旧 IP 已释放")
+    _save(job, warning="", old_kept=False, released=old_id, summary=f"已释放旧 IP {old_ip}")
     if (repo.get_event(job["event_id"]) or {}).get("status") == "running":
         _finish(job, config, success=True)
     else:

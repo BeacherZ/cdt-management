@@ -17,22 +17,22 @@ const STEPS = ['核对影响', '确认', '执行']
 
 const COPY = {
   rollback: {
-    title: '回退旧 IP',
+    title: '回退 IP',
     verb: '回退',
     path: 'rollback',
     target: '旧 IP',
     confirm: '确认回退',
-    done: '已回退旧 IP',
-    failed: '回退失败',
+    done: '回退 IP 成功',
+    failed: '回退 IP 失败',
   },
   release: {
-    title: '释放旧 IP',
+    title: '释放 IP',
     verb: '释放',
     path: 'release-old',
     target: '旧 IP',
     confirm: '确认释放',
-    done: '已释放旧 IP',
-    failed: '释放失败',
+    done: '释放 IP 成功',
+    failed: '释放 IP 失败',
   },
 } as const
 
@@ -138,7 +138,7 @@ export default function EipActionDialog({ server, action, onClose, onDone }: Pro
           ) : (
             <LoaderCircle size={16} className="spin" />
           )}
-          <strong>{operation.event?.title || `正在${copy.verb}旧 IP`}</strong>
+          <strong>{operation.event?.title || `${copy.verb} IP 进行中`}</strong>
         </div>
         {(operation.old_ip || operation.new_ip) && (
           <div className="eip-ip-flow">

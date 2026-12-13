@@ -456,7 +456,7 @@ export default function App() {
       setConfirmBox({
         title: '旧 IP 未释放',
         message: `「${server.label}」还保留着旧 IP ${server.eip.old_ip || ''}，不能再次更换 IP。`,
-        hint: '请先在实例卡片上「回退旧 IP」或「释放旧 IP」，再换新的 IP。',
+        hint: '请先在实例卡片上「回退」或「释放」旧 IP，再换新的 IP。',
         notice: true,
         run: async () => {},
       })
