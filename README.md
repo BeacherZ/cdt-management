@@ -369,7 +369,7 @@ curl -fsSL https://raw.githubusercontent.com/BeacherZ/cdt-management/main/instal
 
 Bot Token 填了没反应？整串原样粘贴（如 `123456789:AAH…`），冒号前那串数字不能少、前后不要有空格。
 
-## 💡 开源与许可
+## 🛠️ 开源与许可
 
 联合换班、流量均衡、DDNS、流量探针等 CDT 相关功能为本项目自主研发；引用相关代码请保留版权与许可声明（MIT）。
 
