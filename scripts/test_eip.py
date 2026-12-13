@@ -22,7 +22,7 @@ os.environ["CDT_DATA_DIR"] = _TMP.name
 os.environ["CDT_DRY_RUN"] = "1"
 os.environ["CDT_MOCK_OP_DELAY"] = "0"
 
-from app import aliyun, balance, db, ddns, dns, eip, messages, repo, settings, shift  # noqa: E402
+from app import aliyun, balance, db, ddns, dns, eip, messages, notify, repo, settings, shift  # noqa: E402
 
 db.init_db()
 
@@ -147,7 +147,8 @@ class EIPReplacement(unittest.TestCase):
         request_id = uuid.uuid4().hex
         first = self.submit(request_id)
         self.assertEqual(self.submit()["event"]["id"], first["event"]["id"])
-        self.assertTrue(eip.process_one())
+        with patch.object(notify, "send_all", return_value={"bark": "ok"}):
+            self.assertTrue(eip.process_one())
         result = self.current()
         self.assertEqual(self.submit(request_id), result)
         self.assertEqual(result["event"]["status"], "done")
@@ -764,6 +765,63 @@ class EIPReplacement(unittest.TestCase):
         with patch.object(aliyun, "allocate_eip", side_effect=allocate):
             self.assertTrue(eip.process_one())
 
+    def test_defer_gives_up_after_consecutive_failures(self):
+        """主流程还没走完、事件还在 running 时，连续失败达上限就判失败、解除 pending。
+
+        以前 _defer 永远 30 秒 / 300 秒一轮地重试，事件永远 running、实例永远被锁，
+        用户只能手动删记录。现在连续失败 MAX_CONSECUTIVE_FAILURES 次就 _finish(失败)。
+        """
+        event_id = repo.add_event(eip.KIND, "更换 IP 进行中", status="running", server_id=self.server_id)
+        job = {
+            "event_id": event_id, "server_id": self.server_id, "stage": "reverting",
+            "data": {
+                "dry_run": True, "label": "测试机", "instance_id": "i-test",
+                "region_id": "cn-hongkong", "old_ip": "1.1.1.1", "new_ip": "2.2.2.2",
+            },
+        }
+        for _ in range(eip.MAX_CONSECUTIVE_FAILURES - 1):
+            eip._defer(job, {}, "网络不可达", seconds=0)
+            self.assertEqual(job["stage"], "reverting")
+        eip._defer(job, {}, "网络不可达", seconds=0)
+        self.assertEqual(job["stage"], "finished")
+        event = repo.get_event(event_id)
+        self.assertEqual(event["status"], "error")
+        self.assertEqual(event["title"], "更换 IP 失败（测试机）")
+
+    def test_release_failure_gives_up_after_consecutive_failures(self):
+        """换 IP 已成功、只有旧 IP 释放反复失败：达上限后任务判失败，事件保持成功。
+
+        第一次释放失败就 _finish(成功) 关闭了事件，之后的释放重试只在后台跑。
+        连续失败达上限时不能再发「失败」通知（IP 确实换成了），只把任务置 finished
+        解除互斥，并留一条「自动重试已达上限」让用户去控制台手动收尾。
+        """
+        self.bind("live.example.com")
+        with patch.object(aliyun, "release_eip", side_effect=aliyun.EIPRequestError("无释放权限", uncertain=False)):
+            self.submit()
+            eip.process_one()
+            result = self.current()
+            self.assertTrue(result["pending"])
+            self.assertEqual(result["event"]["status"], "done")
+            for _ in range(eip.MAX_CONSECUTIVE_FAILURES):
+                db.execute("UPDATE eip_replacements SET retry_at=0")
+                eip.process_one()
+                if not self.current()["pending"]:
+                    break
+        result = self.current()
+        self.assertFalse(result["pending"])
+        self.assertEqual(result["event"]["status"], "done")
+        self.assertIn("自动重试已达上限", result["event"]["progress"][-1]["text"])
+
+    def test_stage_advance_resets_consecutive_failures(self):
+        """重试成功推进到下一阶段时，连续失败计数要归零，否则下次失败会被误判成上限。"""
+        event_id = repo.add_event(eip.KIND, "更换 IP 进行中", status="running", server_id=self.server_id)
+        job = {"event_id": event_id, "server_id": self.server_id, "stage": "reverting",
+               "data": {"dry_run": True}}
+        eip._defer(job, {}, "网络不可达", seconds=0)
+        self.assertEqual(job["data"]["consecutive_failures"], 1)
+        eip._save(job, "rollback_cleanup")
+        self.assertEqual(job["data"]["consecutive_failures"], 0)
+
 
 class KeepOldFlow(unittest.TestCase):
     """「换完保留旧 IP」：留退路 → 退回 / 释放 两条出口。"""
@@ -927,6 +985,29 @@ class KeepOldFlow(unittest.TestCase):
             "❌ 更新失败",
         )
         self.assertEqual(eip._ddns_text({}), "")
+
+    def test_notify_step_is_written_before_task_is_marked_finished(self):
+        """弹窗靠 pending 变 false 的那次轮询收尾：最后一条「通知已发送」必须已经在进度里。
+
+        以前先置 stage=finished 再发通知，前端一看到完成就停轮询，弹窗底部永远少这一行，
+        只有刷新事件详情才看得到。
+        """
+        event_id = repo.add_event(
+            eip.KIND, "更换 IP 进行中", status="running", server_id=self.server_id,
+        )
+        job = {
+            "event_id": event_id, "server_id": self.server_id, "stage": "commit",
+            "data": {
+                "dry_run": False, "label": "测试机", "instance_id": "i-test",
+                "region_id": "cn-hongkong", "old_ip": "1.1.1.1", "new_ip": "2.2.2.2",
+            },
+        }
+        with patch.object(notify, "send_all", return_value={"bark": "ok"}):
+            eip._finish(job, {}, success=True)
+        self.assertEqual(job["stage"], "finished")
+        event = repo.get_event(event_id)
+        self.assertEqual(event["status"], "done")
+        self.assertEqual(event["progress"][-1]["text"], "通知已发送")
 
     def test_event_brief_says_whether_dns_actually_changed(self):
         """概览跟换班事件同一句：`✅ DDNS已同步（已更新）`，不能只写「已同步」。

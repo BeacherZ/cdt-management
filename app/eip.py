@@ -27,6 +27,9 @@ POLL_INTERVAL = 2
 POLL_TIMEOUT = 60
 AMBIGUOUS_TIMEOUT = 120
 ALLOCATION_LOOKUP_WINDOW = 600
+# 同一任务连续失败多少次就判失败，不再无限重试。重试间隔 30s（回退/释放旧 IP）
+# 与 300s（清理、等待运行模式/实例登记恢复）不等，取 5 次让两类都在几分钟到半小时内收敛。
+MAX_CONSECUTIVE_FAILURES = 5
 # 预览路径：单次阿里云调用超时、整段预算、结果缓存
 PREVIEW_TIMEOUT = 6
 PREVIEW_BUDGET = 8
@@ -236,11 +239,38 @@ def enqueue(
 
 def _save(job: dict[str, Any], stage: str | None = None, retry_at: int = 0, **data: Any) -> None:
     job["data"].update(data)
+    # stage 前进说明上一个阶段已有结论，连续失败计数归零：否则「重试一次成功后再次失败」
+    # 会带着之前攒的失败次数，第二次失败就被误判成连续上限。
+    if stage is not None and stage != job["stage"]:
+        job["data"]["consecutive_failures"] = 0
     job["stage"] = stage or job["stage"]
     db.execute(
         "UPDATE eip_replacements SET stage=?,retry_at=?,data=? WHERE event_id=?",
         (job["stage"], retry_at, json.dumps(job["data"], ensure_ascii=False), job["event_id"]),
     )
+
+
+def _bump_fail(job: dict[str, Any]) -> int:
+    """记一次「处理未完成、需要延后重试」，返回累计连续失败次数。"""
+    n = int(job["data"].get("consecutive_failures", 0)) + 1
+    job["data"]["consecutive_failures"] = n
+    return n
+
+
+def _too_many_failures(job: dict[str, Any], config: dict[str, str], warning: str) -> None:
+    """连续失败达上限：任务判失败、解除互斥，不再无限重试。
+
+    分两种形态——事件还在 running（主流程没走完），直接判失败、发失败通知；
+    事件已经在第一次失败时收尾（如换 IP 成功但旧 IP 释放迟迟失败），不再改标题、
+    不再推送，只把任务置 finished 并留一条告警，让用户去控制台手动收尾。
+    """
+    if (repo.get_event(job["event_id"]) or {}).get("status") == "running":
+        _save(job, reason=warning)
+        _step(job, warning)
+        _finish(job, config, success=False)
+    else:
+        _step(job, f"自动重试已达上限，请手动处理：{warning}")
+        _save(job, "finished", warning=warning)
 
 
 def _step(job: dict[str, Any], detail: str) -> None:
@@ -422,7 +452,6 @@ def _finish(job: dict[str, Any], config: dict[str, str], *, success: bool, stage
     conn = db.connect()
     conn.execute("BEGIN IMMEDIATE")
     try:
-        _save(job, stage, retry_at=int(time.time()) + 300 if stage != "finished" else 0)
         repo.update_event(
             job["event_id"], title=messages.ev(title, messages.obj_server(data["label"])),
             level="warning" if warning else "info" if success else "error",
@@ -434,7 +463,13 @@ def _finish(job: dict[str, Any], config: dict[str, str], *, success: bool, stage
         raise
     with _preview_lock:
         _preview_cache.pop(int(job["server_id"]), None)
-    _notify(job, title, detail, config, success=success)
+    # 通知要写在 stage 置 finished 之前：前端一看到 pending=false 就停止轮询，
+    # 晚一步写进去的「通知已发送」在弹窗里永远看不到（只有事件详情刷新才有）。
+    try:
+        _notify(job, title, detail, config, success=success)
+    except Exception:  # noqa: BLE001 - 通知出岔子不能把已经换完的 IP 判成失败
+        log.exception("EIP 通知发送异常 event=%s", job["event_id"])
+    _save(job, stage, retry_at=int(time.time()) + 300 if stage != "finished" else 0)
 
 
 def _error(exc: Exception, config: dict[str, str]) -> str:
@@ -443,6 +478,9 @@ def _error(exc: Exception, config: dict[str, str]) -> str:
 
 
 def _defer(job: dict[str, Any], config: dict[str, str], warning: str, *, seconds: int = 30) -> None:
+    if _bump_fail(job) >= MAX_CONSECUTIVE_FAILURES:
+        _too_many_failures(job, config, warning)
+        return
     first = not job["data"].get("warning")
     _save(job, retry_at=int(time.time()) + seconds, warning=warning)
     _step(job, warning)
@@ -653,6 +691,10 @@ def preview(server_id: int, *, force: bool = False) -> dict[str, Any]:
         with _preview_lock:
             _preview_cache.pop(server_id, None)
     with _preview_lock:
+        # 顺手清掉过期条目：缓存只有读取方才会消费，过期不删就一直占着；
+        # 条目数有界（每实例一条），但清理一下让 dict 不随时间累积。
+        for key in [key for key, (ts, _) in _preview_cache.items() if now - ts >= PREVIEW_CACHE]:
+            del _preview_cache[key]
         cached = _preview_cache.get(server_id)
     if cached and now - cached[0] < PREVIEW_CACHE:
         return {**cached[1], "cached": True}
@@ -939,7 +981,7 @@ def _switch(job: dict[str, Any], account: dict) -> None:
             raise ValueError("新 IP 已不在原共享带宽包，停止切换")
         _bandwidth_package(account, current_new)
     # 新 IP 已确认。重启后继续更新 DDNS 和清理旧 IP。
-    _save(job, "sync_dns", sync_running=info.status == "Running", warning="")
+    _save(job, "sync_dns", warning="")
 
 
 def _release(account: dict, allocation_id: str) -> None:
@@ -959,7 +1001,14 @@ def _release(account: dict, allocation_id: str) -> None:
     _wait("确认 IP 已释放", lambda: _described(account, allocation_id) is None)
 
 
-def _leave_package(job: dict[str, Any], account: dict, allocation_id: str, label: str) -> None:
+def _leave_package(job: dict[str, Any], account: dict, allocation_id: str, kind: str) -> None:
+    """把 IP 移出共享带宽包。kind 是「对象」不是「阶段」，只取 old / new。
+
+    幂等键按对象取、不按阶段取：回退 / 释放也复用这个函数，早先用 stage
+    判断会把「释放旧 IP」写成 -leave-new-package。label 由 kind 派生，
+    不靠调用方传来的文案反推对象（改文案就会让幂等键串号）。
+    """
+    label = "旧 IP" if kind == "old" else "新 IP"
     data = job["data"]
     package_id = data.get("bandwidth_package_id")
     if not package_id:
@@ -990,13 +1039,10 @@ def _leave_package(job: dict[str, Any], account: dict, allocation_id: str, label
             current_package, allocation_id,
         ) is None
 
-    # 幂等键按「对象」取，不按阶段取：回退 / 释放也复用这个函数，
-    # 早先用 stage 判断会把「释放旧 IP」写成 -leave-new-package。
-    operation = "old" if "旧" in label else "new"
     _step(job, f"正在将{label}移出共享带宽包 {package_id}")
     _write_and_wait(
         job, lambda: aliyun.remove_bandwidth_package_ip(
-            account, package_id, allocation_id, job["request_id"] + f"-leave-{operation}-package",
+            account, package_id, allocation_id, job["request_id"] + f"-leave-{kind}-package",
         ),
         removed, f"将{label}移出共享带宽包",
     )
@@ -1081,12 +1127,15 @@ def _cleanup(job: dict[str, Any], account: dict, config: dict[str, str]) -> None
     label = "旧 IP" if success else "新 IP"
     event = repo.get_event(job["event_id"]) or {}
     try:
-        _leave_package(job, account, allocation_id, label)
+        _leave_package(job, account, allocation_id, "old" if success else "new")
         _step(job, f"正在释放{label}（{allocation_id}）")
         _release(account, allocation_id)
         _step(job, f"{label} 已释放（{allocation_id}）")
     except Exception as exc:  # noqa: BLE001
         warning = f"{label}（{allocation_id}）释放未确认，将自动重试：{_error(exc, config)}"
+        if _bump_fail(job) >= MAX_CONSECUTIVE_FAILURES:
+            _too_many_failures(job, config, warning)
+            return
         _save(job, retry_at=int(time.time()) + 300, warning=warning)
         _step(job, warning)
         if event.get("status") == "running":
@@ -1224,7 +1273,7 @@ def _rollback_cleanup(job: dict[str, Any], account: dict, config: dict[str, str]
     new_id = data.get("new_id")
     if new_id:
         try:
-            _leave_package(job, account, new_id, "新 IP")
+            _leave_package(job, account, new_id, "new")
             _step(job, f"正在释放新 IP（{new_id}）")
             _release(account, new_id)
             # 收尾这一步必须有回执：_release 内部已经等到「查不到这张 IP」才返回，
@@ -1232,6 +1281,9 @@ def _rollback_cleanup(job: dict[str, Any], account: dict, config: dict[str, str]
             _step(job, f"新 IP 已释放（{new_id}），回退完成")
         except Exception as exc:  # noqa: BLE001
             warning = f"新 IP（{new_id}）释放未确认，将自动重试：{_error(exc, config)}"
+            if _bump_fail(job) >= MAX_CONSECUTIVE_FAILURES:
+                _too_many_failures(job, config, warning)
+                return
             _save(job, retry_at=int(time.time()) + 300, warning=warning, old_kept=False)
             _step(job, warning)
             if (repo.get_event(job["event_id"]) or {}).get("status") == "running":
@@ -1254,7 +1306,7 @@ def _release_kept(job: dict[str, Any], account: dict, config: dict[str, str]) ->
     if row is not None:
         if not _free(row):
             raise ValueError("旧 IP 已不是未绑定状态，暂不释放")
-        _leave_package(job, account, old_id, "旧 IP")
+        _leave_package(job, account, old_id, "old")
         _step(job, f"正在释放旧 IP（{old_id}）")
         _release(account, old_id)
         _step(job, f"旧 IP 已释放（{old_id}），本次更换已结束")

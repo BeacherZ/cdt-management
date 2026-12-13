@@ -383,33 +383,15 @@ export default function DashboardView({
   )
 }
 
-// 通知永远是流程的最后一步：事件都是「确认状态到位 → 同步 DDNS → 推送通知」。
-// 旧版本的事件把「已推送…通知」记在了确认之前，这里按显示顺序沉到最后，
-// 让历史事件和新事件读起来一致（各自保持原有的先后关系）。
-// 文案有三代：「已推送 xxx 通知」（更早）、「报告已发送 / 报告发送失败：xxx」（1.3.0 及以前）
-// 和现在的「通知已发送 / 通知发送失败：xxx」。三个都认，历史事件才不会错位。
-function isNotifyStep(text: string) {
-  return text.includes('通知') || text.includes('报告')
-}
-
-function orderSteps(steps: { ts: number; text: string }[]) {
-  if (steps.length < 2) return steps
-  const notify: typeof steps = []
-  const rest: typeof steps = []
-  for (const step of steps) {
-    if (isNotifyStep(step.text)) notify.push(step)
-    else rest.push(step)
-  }
-  return notify.length ? [...rest, ...notify] : steps
-}
-
 function EventRow({ event }: { event: EventItem }) {
   const [open, setOpen] = useState(false)
   const Icon = EVENT_ICON[event.kind] ?? Info
   const level = event.level === 'error' ? 'error' : event.level === 'warning' ? 'warning' : 'info'
   const running = event.status === 'running'
   const failed = event.status === 'error'
-  const steps = orderSteps(event.progress ?? [])
+  // 进度按写入顺序（就是发生时刻）显示：回退 / 释放中途会推一条「等待恢复」报告，
+  // 以前把通知类统统沉到末尾，那条 14:29 的报告就跟 14:30 的完成通知挤在一起了。
+  const steps = event.progress ?? []
   const hasProgress = steps.length > 0
   const finishedAt = event.finished_at || 0
 
