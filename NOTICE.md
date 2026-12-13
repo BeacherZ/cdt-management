@@ -1,6 +1,8 @@
 # 致谢与来源说明
 
-本项目（CDT-Management）为独立实现。安装脚本骨架复用自本人另一项目 [dailycheckin-plus](https://github.com/BeacherZ/dailycheckin-plus)（MIT 许可）。
+联合换班，流量均衡，DDNS，流量探针等CDT相关功能为本项目原创，引用功能代码请保留上游说明。
+
+安装脚本骨架复用自本人另一项目 [dailycheckin-plus](https://github.com/BeacherZ/dailycheckin-plus)（MIT 许可）。
 
 ## 第三方依赖
 
