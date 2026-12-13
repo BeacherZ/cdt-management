@@ -189,6 +189,13 @@ SETTING_LABELS = {
     "notify_wh_method": "Webhook 方法",
     "notify_wh_body": "Webhook 请求体",
     "notify_wh_headers": "Webhook 请求头",
+    "notify_bark_enabled": "Bark 开关",
+    "notify_bark_url": "Bark 地址",
+    "notify_bark_device_key": "Bark 设备密钥",
+    "notify_bark_group": "Bark 分组",
+    "notify_bark_sound": "Bark 铃声",
+    "notify_bark_basic_username": "Bark 认证账号",
+    "notify_bark_basic_password": "Bark 认证密码",
     "admin_username": "用户名",
     "admin_password": "登录密码",
 }
@@ -283,6 +290,18 @@ def _config_from_draft(payload: dict[str, Any]) -> dict[str, str]:
         put("notify_wh_body", wh.get("body"))
         if wh.get("headers"):
             cfg["notify_wh_headers"] = str(wh["headers"])
+
+    bark = payload.get("bark") or {}
+    if bark:
+        put_bool("notify_bark_enabled", bark.get("enabled"))
+        put("notify_bark_url", bark.get("url"))
+        put("notify_bark_group", bark.get("group"))
+        put("notify_bark_sound", bark.get("sound"))
+        put("notify_bark_basic_username", bark.get("basic_username"))
+        if bark.get("device_key"):
+            cfg["notify_bark_device_key"] = str(bark["device_key"])
+        if bark.get("basic_password"):
+            cfg["notify_bark_basic_password"] = str(bark["basic_password"])
 
     return cfg
 
@@ -1564,6 +1583,15 @@ def register(app: FastAPI) -> None:
                 "headers_configured": bool(config.get("notify_wh_headers")),
                 "body": config.get("notify_wh_body") or "",
             },
+            "bark": {
+                "enabled": config.get("notify_bark_enabled") == "1",
+                "url": config.get("notify_bark_url") or "",
+                "device_key_configured": bool(config.get("notify_bark_device_key")),
+                "group": config.get("notify_bark_group") or "",
+                "sound": config.get("notify_bark_sound") or "",
+                "basic_username": config.get("notify_bark_basic_username") or "",
+                "basic_password_configured": bool(config.get("notify_bark_basic_password")),
+            },
             "channels": notify.enabled_channels(config),
             "sdk_ready": aliyun.sdk_ready(),
             "dry_run": settings.DRY_RUN,
@@ -1723,6 +1751,18 @@ def register(app: FastAPI) -> None:
             if wh.get("headers"):
                 updates["notify_wh_headers"] = str(wh["headers"])
 
+        bark = payload.get("bark") or {}
+        if bark:
+            put_bool("notify_bark_enabled", bark.get("enabled"))
+            put_str("notify_bark_url", bark.get("url"))
+            put_str("notify_bark_group", bark.get("group"))
+            put_str("notify_bark_sound", bark.get("sound"))
+            put_str("notify_bark_basic_username", bark.get("basic_username"))
+            if bark.get("device_key"):
+                updates["notify_bark_device_key"] = str(bark["device_key"])
+            if bark.get("basic_password"):
+                updates["notify_bark_basic_password"] = str(bark["basic_password"])
+
         bumped_epoch: int | None = None
         new_session_user: str | None = None
         new_username = str(payload.get("new_username") or "").strip()
@@ -1785,7 +1825,7 @@ def register(app: FastAPI) -> None:
                 "detail": notify.safe_error(result.detail, config),
             }
 
-        if channel not in ("telegram", "email", "webhook"):
+        if channel not in ("telegram", "email", "webhook", "bark"):
             raise ValueError("未知渠道")
         message = notify.Message(
             kind="test",

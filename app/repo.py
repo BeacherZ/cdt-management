@@ -21,6 +21,8 @@ SENSITIVE_SETTINGS = {
     "notify_tg_token",
     "notify_mail_password",
     "notify_wh_headers",
+    "notify_bark_device_key",
+    "notify_bark_basic_password",
 }
 
 

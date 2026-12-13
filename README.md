@@ -193,7 +193,7 @@
 
 ### 【通知】
 
-**说明**：支持 Telegram、邮件、Webhook 三类渠道，可同时开启。
+**说明**：支持 Telegram、邮件、Webhook、Bark 四类渠道，可同时开启。
 
 <details>
 <summary>通知示例（点击查看大图）</summary>
@@ -319,7 +319,7 @@ curl -fsSL https://raw.githubusercontent.com/BeacherZ/cdt-management/main/instal
    - **闲散手动** → 什么都不加，留在实例列表里手动开关机；包年包月不进均衡组、抢占式只在测试时开机，都走这条
 3. **设置 → DDNS**：填 Cloudflare Token（或 Global API Key）、TTL，开启
 4. **DNS**：加域名记录，再把它绑到某台实例、某个换班组或某个均衡组（不绑就不会被同步）
-5. **设置 → 通知**：填 Telegram Bot Token + Chat ID，点「发送测试」确认能收到
+5. **设置 → 通知**：填通知渠道（Telegram / 邮件 / Webhook / Bark），点「发送测试」确认能收到
 6. 回「运行概览」点「立即同步」，看第一轮结果
 
 ## 💾数据放在哪

@@ -304,6 +304,7 @@ export type Overview = {
     telegram: boolean
     email: boolean
     webhook: boolean
+    bark: boolean
   }
   events: EventItem[]
 }
@@ -373,6 +374,15 @@ export type Settings = {
     method: string
     headers_configured: boolean
     body: string
+  }
+  bark: {
+    enabled: boolean
+    url: string
+    device_key_configured: boolean
+    group: string
+    sound: string
+    basic_username: string
+    basic_password_configured: boolean
   }
   channels: string[]
   sdk_ready: boolean
