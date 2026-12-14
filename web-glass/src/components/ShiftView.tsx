@@ -384,7 +384,12 @@ export default function ShiftView({
                       .map(
                         (member) =>
                           `${member.server?.label ?? '?'}(${
-                            monthCycle ? member.span_label || `${member.days} 天` : hoursText(member.hours)
+                            monthCycle
+                              ? // 本月没排到日子（段整段落在月末之外，如 2 月填 29–31）时
+                                // 不能退回「N 天」：天数还在，这个月却一天都不当班，
+                                // 成员行写着「本月未排班」、这里写「2 天」会自相矛盾
+                                member.span_label || '本月未排班'
+                              : hoursText(member.hours)
                           })`,
                       )
                       .join(' → ')}

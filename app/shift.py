@@ -268,6 +268,11 @@ def active_members(group: dict[str, Any]) -> list[dict[str, Any]]:
     一月一轮看天数，一天一轮看起止时刻：两个字段各自代表「这台能上班」的凭据，
     混着判会让月模式的成员（时刻是空的）整组消失。一天一轮的工时是派生值，
     不再参与判定 —— 没填时刻的成员排不进当天 0–24 点那张表。
+
+    月模式认两种凭据：起止日（现写法，位置由它决定）或天数（老写法，引擎按顺序铺）。
+    只看天数会把「起止日填好了、days 却是 0」的成员静默踢出去（迁移过但没重算、
+    外部脚本只写起止日都会留下这种行），整组变成「启用成员不足两台」而界面只写
+    「待排班」—— 一台机器都不动，用户根本看不出是配置被判空。
     """
     month = is_month_cycle(group)
     members = [
@@ -275,7 +280,7 @@ def active_members(group: dict[str, Any]) -> list[dict[str, Any]]:
         for member in group.get("members") or []
         if member.get("enabled")
         and (
-            int(member.get("days") or 0) > 0
+            _month_member_ready(member)
             if month
             else (
                 _hhmm_to_minutes(member.get("start_time")) >= 0
@@ -284,6 +289,17 @@ def active_members(group: dict[str, Any]) -> list[dict[str, Any]]:
         )
     ]
     return sorted(members, key=lambda item: int(item.get("position") or 0))
+
+
+def _month_member_ready(member: dict[str, Any]) -> bool:
+    """月模式成员能不能上班：填了起止日（位置明确）或填了天数（老写法按顺序铺）。"""
+    try:
+        start = int(member.get("start_day") or 0)
+        end = int(member.get("end_day") or 0)
+        days = int(member.get("days") or 0)
+    except (TypeError, ValueError):
+        return False
+    return (start > 0 and end >= start) or days > 0
 
 
 def _month_layout(

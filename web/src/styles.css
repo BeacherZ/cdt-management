@@ -4388,6 +4388,58 @@ input[type='number']::-webkit-inner-spin-button {
   padding: 0 6px;
 }
 
+/* 结束时刻：文本框 + 右侧时钟按钮。原生 time 控件填不进 24:00（值域到 23:59），
+   所以框里能手打 24:00 / 2400；时钟按钮位置上盖一个透明的原生 time 控件，
+   点它照样弹系统选择器，用起来和起始时刻一样。 */
+.member-times .time-field {
+  position: relative;
+  flex: 0 0 auto;
+  width: 96px;
+}
+
+.member-times .time-field .input {
+  width: 100%;
+  padding-right: 26px;
+}
+
+.time-field-pick {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  pointer-events: none;
+  transition: color 0.15s;
+}
+
+.time-field-pick:hover {
+  color: var(--text);
+}
+
+.time-field-pick input[type="time"] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  opacity: 0;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+/* 时刻框里选中的小时 / 分钟用系统高亮色（蓝），和原生 time 控件一致 ——
+   全局 ::selection 是 10% 的主题淡色，落在输入框里看着像根本没选中 */
+.member-times .time-field .input::selection {
+  background: Highlight;
+  color: HighlightText;
+}
+
 .member-time-sep {
   font-size: 12px;
   color: var(--muted-soft);
