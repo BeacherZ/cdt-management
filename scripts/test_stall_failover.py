@@ -35,6 +35,7 @@ os.environ["CDT_DATA_DIR"] = _TMP
 os.environ["CDT_DRY_RUN"] = "1"
 os.environ["CDT_MOCK_OP_DELAY"] = "0"
 
+from _shift_slots import pair as _pair  # noqa: E402
 from app import aliyun, db, messages, notify, repo, settings, shift  # noqa: E402
 
 TZ = dt.timezone(dt.timedelta(hours=8))
@@ -186,8 +187,7 @@ class StallEscalates(_Base):
                 "name": "换班组",
                 "enabled": True,
                 "members": [
-                    {"server_id": self.a, "hours": 12},
-                    {"server_id": self.b, "hours": 12},
+                    *_pair(self.a, self.b),
                 ],
             }
         )
@@ -337,8 +337,7 @@ class MiddleStateGrace(_Base):
                 "name": "换班组",
                 "enabled": True,
                 "members": [
-                    {"server_id": self.a, "hours": 12},
-                    {"server_id": self.b, "hours": 12},
+                    *_pair(self.a, self.b),
                 ],
             }
         )
@@ -408,8 +407,7 @@ class DayCycleStall(_Base):
                 "enabled": True,
                 "cycle": "day",
                 "members": [
-                    {"server_id": self.a, "hours": 12},
-                    {"server_id": self.b, "hours": 12},
+                    *_pair(self.a, self.b),
                 ],
             }
         )
@@ -504,8 +502,7 @@ class StallRespectsSettings(_Base):
                 "enabled": True,
                 "failover_enabled": failover_enabled,
                 "members": [
-                    {"server_id": self.a, "hours": 12},
-                    {"server_id": self.b, "hours": 12},
+                    *_pair(self.a, self.b),
                 ],
             }
         )
@@ -596,8 +593,7 @@ class StartFailureSingleEvent(_Base):
                 "enabled": True,
                 "failover_enabled": False,
                 "members": [
-                    {"server_id": self.a, "hours": 12},
-                    {"server_id": self.b, "hours": 12},
+                    *_pair(self.a, self.b),
                 ],
             }
         )
@@ -631,8 +627,7 @@ class RecoveryAfterFailedStart(_Base):
                 "enabled": True,
                 "failover_enabled": False,
                 "members": [
-                    {"server_id": self.a, "hours": 12},
-                    {"server_id": self.b, "hours": 12},
+                    *_pair(self.a, self.b),
                 ],
             }
         )
@@ -680,8 +675,7 @@ class TriesNotClock(_Base):
                 "name": "换班组",
                 "enabled": True,
                 "members": [
-                    {"server_id": self.a, "hours": 12},
-                    {"server_id": self.b, "hours": 12},
+                    *_pair(self.a, self.b),
                 ],
             }
         )
@@ -778,8 +772,7 @@ class StartFailureReports(_Base):
                 "enabled": True,
                 "failover_enabled": False,
                 "members": [
-                    {"server_id": self.a, "hours": 12},
-                    {"server_id": self.b, "hours": 12},
+                    *_pair(self.a, self.b),
                 ],
             }
         )

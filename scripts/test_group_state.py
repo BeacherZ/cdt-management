@@ -4,8 +4,11 @@
 徽章要回答的是「此刻这个组到底在干什么」，所以判定看的是实例真实状态 +
 本班次的覆盖来源，而不是上一轮写进库的 phase：
 
-    正常排班中（绿） / 换班中（蓝） / 故障转移中（黄） / 手动换班中（蓝）
-    恢复中（黄） / 已熔断停机（红） / 换班异常（红） / 已停用 / 待排班 / 状态未知
+    正常排班中（绿） / 换班中（黄） / 故障转移中（黄） / 已停机（红）
+    换班异常（红） / 空档中 / 待排班 / 已停用
+
+    手动换班、抢占恢复、状态读不到都归「换班中」；熔断和超限停机都归「已停机」。
+    徽章只说用户扫一眼要知道的，过程细节在事件里。
 
 跑法：python scripts/test_group_state.py
 """
@@ -54,9 +57,9 @@ class GroupState(unittest.TestCase):
         self.assertEqual(self._state(), "scheduled")
         self.assertEqual(api.GROUP_STATES["scheduled"], "正常排班中")
 
-    def test_duty_stopped_is_recovering(self):
-        """该跑却没跑：被抢占或被手动关机，引擎正拉起。"""
-        self.assertEqual(self._state(duty_status="Stopped"), "recovering")
+    def test_duty_stopped_is_switching(self):
+        """该跑却没跑：被抢占或被手动关机，引擎正拉起，统一显示「换班中」。"""
+        self.assertEqual(self._state(duty_status="Stopped"), "switching")
 
     def test_duty_starting_is_switching(self):
         self.assertEqual(self._state(duty_status="Starting"), "switching")
@@ -70,26 +73,36 @@ class GroupState(unittest.TestCase):
         # 故障转移后重新就绪，仍然算这段班次的故障转移，不是「正常排班中」
         self.assertEqual(self._state(run={"failover": 1, "phase": "switching"}), "failover")
 
-    def test_manual_switch_stays_blue_for_whole_slot(self):
-        self.assertEqual(self._state(run={"manual": 1, "phase": "manual"}), "manual")
-        self.assertEqual(self._state(run={"manual": 1, "phase": "switching"}), "manual")
+    def test_manual_switch_is_plain_switching(self):
+        """手动换班不再单独成状态：人切的和自动切的是同一件事。
+
+        过程里（当班还没起来）是「换班中」；切完了（当班 Running + 其余停机）
+        就是「正常排班中」，不再整段挂着「手动换班中」。
+        """
+        self.assertEqual(
+            self._state(run={"manual": 1, "phase": "manual"}, duty_status="Starting"), "switching"
+        )
+        self.assertEqual(self._state(run={"manual": 1, "phase": "manual"}), "scheduled")
 
     def test_next_normal_slot_clears_override(self):
         """下次正常换班开新班次，run 里没有 manual / failover，回到正常排班中。"""
         self.assertEqual(self._state(run={"duty_server_id": 2}), "scheduled")
 
-    def test_breaker_and_error(self):
-        self.assertEqual(self._state(run={"phase": "breaker"}), "breaker")
+    def test_stopped_and_error(self):
+        # 熔断（全组）和超限（当班）都是流量保护停机，徽章只报「已停机」
+        self.assertEqual(self._state(run={"phase": "breaker"}), "stopped")
+        self.assertEqual(self._state(run={"phase": "limit_stop"}), "stopped")
         self.assertEqual(self._state(run={"phase": "error"}), "error")
 
     def test_disabled_and_idle(self):
         self.assertEqual(self._state(enabled=False), "disabled")
         self.assertEqual(self._state(members=1), "idle")
 
-    def test_unknown_when_status_missing(self):
-        self.assertEqual(self._state(duty_status=""), "unknown")
+    def test_missing_status_is_switching(self):
+        """状态没读到：按「换班中」处理，既不误报正常，也不单独造「状态未知」。"""
+        self.assertEqual(self._state(duty_status=""), "switching")
         # 非当班状态没读到也不许报「正常排班中」：不知道它停没停
-        self.assertEqual(self._state(other_status=""), "unknown")
+        self.assertEqual(self._state(other_status=""), "switching")
 
     def test_labels_cover_every_state(self):
         """每个状态都得有中文文案，界面不能漏出英文 key。"""
@@ -97,14 +110,11 @@ class GroupState(unittest.TestCase):
             "scheduled",
             "switching",
             "failover",
-            "manual",
-            "recovering",
-            "breaker",
-            "limit_stop",
+            "stopped",
             "error",
             "disabled",
+            "gap",
             "idle",
-            "unknown",
         }
         self.assertEqual(set(api.GROUP_STATES), states)
 

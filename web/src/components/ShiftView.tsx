@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
 import { ArrowRight, Clock3, Globe2, LoaderCircle, Pencil, Plus, Repeat, Trash2, Zap } from 'lucide-react'
-import type { ShiftGroup } from '../types'
+import type { ShiftGroup, ShiftMember } from '../types'
 import { currentTs } from '../time'
-import { Badge, Empty, Meter, groupStatePulse, groupStateTone, statusLabel, statusTone } from './ui'
+import { Badge, Empty, Meter, groupStatePulse, groupStateTone, hoursText, statusLabel, statusTone } from './ui'
 
 type Props = {
   groups: ShiftGroup[]
@@ -14,6 +14,49 @@ type Props = {
   onEdit: (group: ShiftGroup) => void
   onDelete: (group: ShiftGroup) => void
   onSwitch: (group: ShiftGroup) => void
+}
+
+/** HH:MM → 当天分钟数；非法返回 -1 */
+function hhmmMinutes(value: string): number {
+  const [hour, minute] = (value || '').split(':').map(Number)
+  if (!Number.isFinite(hour) || !Number.isFinite(minute)) return -1
+  return hour * 60 + minute
+}
+
+/** 分钟数 → HH:MM；1440 写成 24:00 —— 时间轴是 0–24 点的周期，右端就是 24 点 */
+function timelineClock(total: number): string {
+  if (total >= 1440) return '24:00'
+  const value = ((total % 1440) + 1440) % 1440
+  return `${String(Math.floor(value / 60)).padStart(2, '0')}:${String(value % 60).padStart(2, '0')}`
+}
+
+/** 一天一轮的时间轴：按 0–24 点真实时钟铺开，每台占自己那一段。
+ *
+ *  以前是按工时比例首尾相接画的，06:00 才上班的组看起来像从 0 点就在跑，
+ *  空档也被挤到条尾。现在整条 = 一天：左边 0 点、右边 24 点，没排到的分钟
+ *  就是空档（斜纹），几点谁在班上一眼对得上时刻表。 */
+function dayTimeline(members: ShiftMember[]) {
+  const live = members.filter((member) => member.enabled)
+  const owner: number[] = new Array(1440).fill(-1)
+  live.forEach((member, index) => {
+    const start = hhmmMinutes(member.start_time)
+    const end = hhmmMinutes(member.end_time)
+    if (start < 0 || end < 0) return
+    // 结束早于开始 = 跨天（22:00–06:00）：拆成 [start, 24:00) 和 [0, end) 两截
+    const ranges: Array<[number, number]> = end > start ? [[start, end]] : [[start, 1440], [0, end]]
+    for (const [lo, hi] of ranges) {
+      for (let minute = lo; minute < hi; minute += 1) owner[minute] = index
+    }
+  })
+  const segments: Array<{ member: ShiftMember | null; from: number; to: number }> = []
+  let begin = 0
+  for (let minute = 1; minute <= 1440; minute += 1) {
+    if (minute === 1440 || owner[minute] !== owner[begin]) {
+      segments.push({ member: owner[begin] >= 0 ? live[owner[begin]] : null, from: begin, to: minute })
+      begin = minute
+    }
+  }
+  return segments
 }
 
 function countdown(target: number, now: number): string {
@@ -64,9 +107,9 @@ export default function ShiftView({
           <h1>联合换班</h1>
           <p>
             把多台实例编成一组，按排班周期轮流当班，同一时刻只保留一台在线，其余节省停机。
-            一天一轮按小时（也可以填固定时刻表）换，一月一轮按天换；
-            当班流量达标会自动切到下一台没超的成员；找不到可接班的成员（全部达标或状态读不到）
-            就全局熔断停机。DDNS 始终指向当班实例。
+            一天一轮按当天 0–24 点的时刻表换（没排到的时段是空档），一月一轮按天换。
+            故障转移：当班流量到阈值，或当班连续 3 次拉不起来，就交给组内用量最低的成员顶上；
+            接替的成员也拉不起来，继续换下一个；全都超限就全局熔断停机。DDNS 换班时跟着切。
           </p>
         </div>
         <div className="page-actions">
@@ -87,6 +130,10 @@ export default function ShiftView({
           {groups.map((group) => {
             const duty = group.members.find((member) => member.is_duty)
             const monthCycle = group.cycle === 'month'
+            // 空档长度由后端算好（时刻表按分钟、月表按当月天数且已按 28/29/30/31 截断），
+            // 前端只管画：月模式用天数，时刻表用小时，小时累加模式恒为 0。
+            const gapUnits = monthCycle ? group.gap_days || 0 : group.gap_hours || 0
+            const gapText = monthCycle ? `${gapUnits} 天` : `${gapUnits} 小时`
             // 倒计时渲染两份（标题行 / 元信息行），由 CSS 按宽度二选一：
             // 手机标题行要同时装下组名 + 状态 + 三个操作，再塞 134px 进去组名就没了
             const countdownOf = (place: 'head' | 'meta') => {
@@ -100,7 +147,7 @@ export default function ShiftView({
                   title={`距下次自动换班还有 ${remain}`}
                 >
                   <Clock3 size={11} />
-                  <span className="group-countdown-label">距下次切换</span>
+                  <span className="group-countdown-label">距下次换班</span>
                   <b>{remain}</b>
                 </span>
               )
@@ -146,22 +193,45 @@ export default function ShiftView({
                   </div>
                 </div>
 
-                {/* 时间轴：一天一轮按工时占宽，一月一轮按天数占宽 */}
+                {/* 时间轴：一天一轮按 0–24 点真实时钟铺开，一月一轮按天数占宽；
+                    没排到的时段画成斜纹空档 */}
                 <div className="timeline" style={{ marginTop: 14 }}>
-                  {group.members
-                    .filter((member) => member.enabled)
-                    .map((member) => (
+                  {monthCycle ? (
+                    <>
+                      {group.members
+                        .filter((member) => member.enabled)
+                        .map((member) => (
+                          <div
+                            key={member.id}
+                            className={`timeline-seg${member.is_duty ? ' duty' : ''}`}
+                            style={{ flexGrow: member.days || 1 }}
+                            title={`${member.server?.label ?? '?'} · ${
+                              member.span_label || `${member.days} 天`
+                            }`}
+                          />
+                        ))}
+                      {gapUnits > 0 && (
+                        <div
+                          className="timeline-seg is-gap"
+                          style={{ flexGrow: gapUnits }}
+                          title={`空档 ${gapText}，全组停机`}
+                        />
+                      )}
+                    </>
+                  ) : (
+                    dayTimeline(group.members).map((segment, index) => (
                       <div
-                        key={member.id}
-                        className={`timeline-seg${member.is_duty ? ' duty' : ''}`}
-                        style={{ flexGrow: monthCycle ? member.days || 1 : member.hours }}
-                        title={`${member.server?.label ?? '?'} · ${
-                          monthCycle
-                            ? member.span_label || `${member.days} 天`
-                            : `${member.hours} 小时`
-                        }`}
+                        key={`${segment.from}-${index}`}
+                        className={`timeline-seg${segment.member ? (segment.member.is_duty ? ' duty' : '') : ' is-gap'}`}
+                        style={{ flexGrow: segment.to - segment.from }}
+                        title={
+                          segment.member
+                            ? `${segment.member.server?.label ?? '?'} · ${timelineClock(segment.from)}–${timelineClock(segment.to)}`
+                            : `空档 ${timelineClock(segment.from)}–${timelineClock(segment.to)}，全组停机`
+                        }
                       />
-                    ))}
+                    ))
+                  )}
                 </div>
 
                 <div
@@ -177,8 +247,11 @@ export default function ShiftView({
                 >
                   <span>
                     <Clock3 size={11} style={{ verticalAlign: -1 }} />{' '}
-                    {monthCycle ? `本月 ${monthDays} 天，按天轮换` : `一个周期 ${group.cycle_hours} 小时`}
+                    {monthCycle ? `本月 ${monthDays} 天，按天轮换` : `一天排班 ${hoursText(group.cycle_hours)}`}
                   </span>
+                  {gapUnits > 0 && (
+                    <span title="排班表没安排当班的时段，全组按实例停机模式停机">空档 {gapText}</span>
+                  )}
                   <span>
                     共 {group.members.filter((member) => member.enabled).length} 台参与
                   </span>
@@ -193,7 +266,15 @@ export default function ShiftView({
                   )}
                   {countdownOf('meta')}
                   <span style={{ marginLeft: 'auto' }}>
-                    当班 <b style={{ color: 'var(--green)' }}>{duty?.server?.label ?? '—'}</b>
+                    {group.gap ? (
+                      <>
+                        当班 <b style={{ color: 'var(--muted)' }}>空档中</b>
+                      </>
+                    ) : (
+                      <>
+                        当班 <b style={{ color: 'var(--green)' }}>{duty?.server?.label ?? '—'}</b>
+                      </>
+                    )}
                   </span>
                 </div>
 
@@ -227,7 +308,7 @@ export default function ShiftView({
                                 ? ` · ${member.span_label || '本月未排班'}`
                                 : slotPeriod(member.slot_name, member.start_time, member.end_time)
                                   ? ` · ${slotPeriod(member.slot_name, member.start_time, member.end_time)}`
-                                  : ` · ${member.hours} 小时`}
+                                  : ` · ${hoursText(member.hours)}`}
                             </span>
                             {!member.enabled && <Badge tone="gray">已禁用</Badge>}
                           </div>
@@ -277,7 +358,7 @@ export default function ShiftView({
                       .map(
                         (member) =>
                           `${member.server?.label ?? '?'}(${
-                            monthCycle ? member.span_label || `${member.days} 天` : `${member.hours}h`
+                            monthCycle ? member.span_label || `${member.days} 天` : hoursText(member.hours)
                           })`,
                       )
                       .join(' → ')}

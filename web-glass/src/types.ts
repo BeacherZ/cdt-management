@@ -214,6 +214,12 @@ export type ShiftGroup = {
   next_switch_at: number
   phase: string
   phase_label: string
+  /** 空档期：排班表没安排当班，全组停机；此时 next_switch_at 是空档结束时刻 */
+  gap?: boolean
+  /** 排不满的那一截有多长：时刻表模式是小时（如 8），月模式恒为 0 */
+  gap_hours?: number
+  /** 一月一轮排不满当月时缺的天数（2 月填到 30 号已被截断，不算空档） */
+  gap_days?: number
   /** 实时状态：按「实际状态 vs 排班表」判出来的，界面徽章用它而不是 phase */
   state: string
   state_label: string

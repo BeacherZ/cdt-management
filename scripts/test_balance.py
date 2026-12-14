@@ -32,6 +32,7 @@ os.environ["CDT_DATA_DIR"] = _TMP
 os.environ["CDT_DRY_RUN"] = "1"
 os.environ["CDT_MOCK_OP_DELAY"] = "0"
 
+from _shift_slots import pair as _pair  # noqa: E402
 from app import aliyun, balance, db, dns, notify, owners, repo, shift  # noqa: E402
 
 CONFIG = {
@@ -817,8 +818,7 @@ class Mutex(_Base):
                 "enabled": True,
                 "failover_enabled": True,
                 "members": [
-                    {"server_id": self.a, "hours": 12},
-                    {"server_id": self.b, "hours": 12},
+                    *_pair(self.a, self.b),
                 ],
             }
         )

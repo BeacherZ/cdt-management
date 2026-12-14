@@ -31,6 +31,7 @@ os.environ["CDT_DATA_DIR"] = _TMP
 os.environ["CDT_DRY_RUN"] = "1"
 os.environ["CDT_MOCK_OP_DELAY"] = "0"
 
+from _shift_slots import pair as _pair  # noqa: E402
 from app import aliyun, db, ddns, dns, messages, notify, repo, shift  # noqa: E402
 
 TZ = dt.timezone(dt.timedelta(hours=8))
@@ -112,8 +113,7 @@ class _DdnsFailBase(_Base):
                 "name": "DDNS 组",
                 "enabled": True,
                 "members": [
-                    {"server_id": self.duty, "hours": 12},
-                    {"server_id": self.standby, "hours": 12},
+                    *_pair(self.duty, self.standby),
                 ],
             }
         )

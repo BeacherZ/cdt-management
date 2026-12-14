@@ -26,6 +26,7 @@ os.environ["CDT_DATA_DIR"] = _TMP
 os.environ["CDT_DRY_RUN"] = "1"
 os.environ["CDT_MOCK_OP_DELAY"] = "0"
 
+from _shift_slots import pair as _pair  # noqa: E402
 from app import db, owners, repo, shift  # noqa: E402
 
 
@@ -75,8 +76,7 @@ class OwnersTest(unittest.TestCase):
                 "enabled": True,
                 "failover_enabled": True,
                 "members": [
-                    {"server_id": self.shift_a, "hours": 12},
-                    {"server_id": self.shift_b, "hours": 12},
+                    *_pair(self.shift_a, self.shift_b),
                 ],
             }
         )

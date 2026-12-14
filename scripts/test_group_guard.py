@@ -38,6 +38,7 @@ os.environ["CDT_MOCK_OP_DELAY"] = "0"
 
 from starlette.requests import Request  # noqa: E402
 
+from _shift_slots import pair as _pair  # noqa: E402
 from app import aliyun, api, db, messages, notify, repo, security, shift  # noqa: E402
 
 TZ = dt.timezone(dt.timedelta(hours=8))
@@ -144,8 +145,7 @@ class DisabledGroupReleasesKeepalive(_Base):
                 "name": "停用组",
                 "enabled": False,
                 "members": [
-                    {"server_id": self.a, "hours": 12},
-                    {"server_id": self.b, "hours": 12},
+                    *_pair(self.a, self.b),
                 ],
             }
         )
@@ -171,8 +171,7 @@ class DisabledGroupReleasesKeepalive(_Base):
                 "name": "启用组",
                 "enabled": True,
                 "members": [
-                    {"server_id": self.a, "hours": 12},
-                    {"server_id": self.b, "hours": 12},
+                    *_pair(self.a, self.b),
                 ],
             }
         )
@@ -192,8 +191,7 @@ class CrossGroupConflict(_Base):
                 "name": "组一",
                 "enabled": True,
                 "members": [
-                    {"server_id": self.a, "hours": 12},
-                    {"server_id": self.b, "hours": 12},
+                    *_pair(self.a, self.b),
                 ],
             }
         )
@@ -205,8 +203,7 @@ class CrossGroupConflict(_Base):
                     "name": "组二",
                     "enabled": True,
                     "members": [
-                        {"server_id": self.b, "hours": 12},
-                        {"server_id": self.c, "hours": 12},
+                        *_pair(self.b, self.c),
                     ],
                 }
             )
@@ -220,8 +217,7 @@ class CrossGroupConflict(_Base):
                 "name": "组三",
                 "enabled": False,
                 "members": [
-                    {"server_id": self.b, "hours": 12},
-                    {"server_id": self.c, "hours": 12},
+                    *_pair(self.b, self.c),
                 ],
             }
         )
@@ -234,8 +230,7 @@ class CrossGroupConflict(_Base):
                 "name": "组一改名",
                 "enabled": True,
                 "members": [
-                    {"server_id": self.a, "hours": 8},
-                    {"server_id": self.b, "hours": 8},
+                    *_pair(self.a, self.b),
                 ],
             }
         )
@@ -243,7 +238,7 @@ class CrossGroupConflict(_Base):
 
 
 class TimetableCoverage(_Base):
-    """时刻表要刚好盖满一天。"""
+    """时刻表允许留空档，但不能重叠。"""
 
     def setUp(self) -> None:
         super().setUp()
@@ -264,13 +259,19 @@ class TimetableCoverage(_Base):
             api._validate_group_timetable(payload)  # noqa: SLF001
         self.assertIn("重叠", str(ctx.exception))
 
-    def test_gap_rejected(self):
-        # 只用一天内的写法：跨天（20:00–04:00）现在会被「结束早于开始」先拒掉
+    def test_gap_accepted(self):
+        """空档是合法配置：没排到的时段全组停机，不再要求 24 小时刚好分完。
+
+        以前这里拒绝保存，是因为引擎空档时会「兜底给第一台」，界面画的表和实际
+        跑的对不上。现在引擎空档返回 None（全组停机），两边就一致了。
+        """
         payload = self._payload((self.a, "08:00", "12:00"), (self.b, "14:00", "20:00"))
-        with self.assertRaises(ValueError) as ctx:
-            api._validate_group_timetable(payload)  # noqa: SLF001
-        self.assertIn("没有安排当班", str(ctx.exception))
-        self.assertIn("00:00–08:00", str(ctx.exception))
+        api._validate_group_timetable(payload)  # noqa: SLF001  不抛异常即通过
+
+    def test_single_gap_span_accepted(self):
+        # 两台各 8 小时，剩下 8 小时空档 —— 就是「每台跑 8 小时，跑完都歇着」
+        payload = self._payload((self.a, "00:00", "08:00"), (self.b, "08:00", "16:00"))
+        api._validate_group_timetable(payload)  # noqa: SLF001
     
     def test_cross_day_rejected(self):
         # 排班按一天 0–24 点分：18:00–06:00 这种写法一律拒绝，
@@ -320,8 +321,7 @@ class LimitStopThrottle(_Base):
                 "enabled": True,
                 "failover_enabled": False,  # 不换班 → 走「超限停机」
                 "members": [
-                    {"server_id": self.duty, "hours": 12},
-                    {"server_id": self.standby, "hours": 12},
+                    *_pair(self.duty, self.standby),
                 ],
             }
         )
@@ -390,8 +390,7 @@ class UnreadableStateNoCommand(_Base):
                 "name": "读不到组",
                 "enabled": True,
                 "members": [
-                    {"server_id": self.a, "hours": 12},
-                    {"server_id": self.b, "hours": 12},
+                    *_pair(self.a, self.b),
                 ],
             }
         )
@@ -536,8 +535,8 @@ class SingleActiveMemberGroup(_Base):
                 "name": "单活组",
                 "enabled": True,
                 "members": [
-                    {"server_id": self.active, "hours": 12},
-                    {"server_id": self.disabled, "hours": 12, "enabled": False},
+                    *_pair(self.active, self.disabled)[:1],
+                    {**_pair(self.active, self.disabled)[1], "enabled": False},
                 ],
             }
         )
@@ -609,8 +608,7 @@ class StopAlwaysFallsBack(_Base):
                 "enabled": True,
                 "failover_enabled": failover,
                 "members": [
-                    {"server_id": self.duty, "hours": 12},
-                    {"server_id": self.standby, "hours": 12},
+                    *_pair(self.duty, self.standby),
                 ],
             }
         )

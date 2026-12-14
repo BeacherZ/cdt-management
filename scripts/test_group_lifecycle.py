@@ -34,6 +34,7 @@ os.environ["CDT_DATA_DIR"] = _TMP
 os.environ["CDT_DRY_RUN"] = "1"
 os.environ["CDT_MOCK_OP_DELAY"] = "0"
 
+from _shift_slots import pair as _pair  # noqa: E402
 from app import aliyun, db, dns, notify, repo, shift  # noqa: E402
 
 
@@ -112,8 +113,8 @@ class NewGroupBootstrap(_Base):
                 "enabled": True,
                 "failover_enabled": True,
                 "members": [
-                    {"server_id": self.a, "hours": 12, "slot_name": "白班"},
-                    {"server_id": self.b, "hours": 12, "slot_name": "夜班"},
+                    {**_pair(self.a, self.b)[0], "slot_name": "白班"},
+                    {**_pair(self.a, self.b)[1], "slot_name": "夜班"},
                 ],
             }
         )
@@ -176,8 +177,7 @@ class NewGroupBootstrap(_Base):
                 "enabled": False,
                 "failover_enabled": True,
                 "members": [
-                    {"server_id": self.a, "hours": 12},
-                    {"server_id": self.b, "hours": 12},
+                    *_pair(self.a, self.b),
                 ],
             }
         )
@@ -205,8 +205,7 @@ class NewGroupBootstrap(_Base):
                 "enabled": False,
                 "failover_enabled": True,
                 "members": [
-                    {"server_id": self.a, "hours": 12},
-                    {"server_id": self.b, "hours": 12},
+                    *_pair(self.a, self.b),
                 ],
             }
         )
@@ -227,8 +226,7 @@ class DissolveGroup(_Base):
                 "enabled": True,
                 "failover_enabled": True,
                 "members": [
-                    {"server_id": self.a, "hours": 12},
-                    {"server_id": self.b, "hours": 12},
+                    *_pair(self.a, self.b),
                 ],
             }
         )

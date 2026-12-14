@@ -21,6 +21,7 @@ _TMP = tempfile.mkdtemp(prefix="cdt-dns-test-")
 os.environ["CDT_DATA_DIR"] = _TMP
 os.environ["CDT_DRY_RUN"] = "1"
 
+from _shift_slots import pair as _pair  # noqa: E402
 from app import balance, db, ddns, dns, repo, settings  # noqa: E402
 
 CALLS: list[tuple[str, str]] = []
@@ -122,7 +123,7 @@ class Base(unittest.TestCase):
                 "name": name,
                 "enabled": True,
                 "members": [
-                    {"server_id": sid, "hours": 12, "enabled": True} for sid in server_ids
+                    {"server_id": sid, **_pair(sid, sid)[0], "enabled": True} for sid in server_ids
                 ],
             }
         )

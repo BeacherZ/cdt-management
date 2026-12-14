@@ -1260,6 +1260,13 @@ input[type='number']::-webkit-inner-spin-button {
   color: var(--muted);
 }
 
+/* 换班组状态里的灰档（空档中 / 待排班 / 已停用）：中性状态不抢眼，但仍然是
+   一颗胶囊 —— 只铺一层极淡的墨色底 + 同色描边，不是一行散字 */
+.badge-shift.gray {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  border-color: color-mix(in srgb, var(--ink) 14%, transparent);
+}
+
 .badge.pulse .dot {
   animation: badge-pulse 1.6s var(--ease) infinite;
 }
@@ -2949,7 +2956,7 @@ input[type='number']::-webkit-inner-spin-button {
   background: color-mix(in srgb, var(--accent) 16%, transparent);
 }
 
-/* 距下次切换：挂在状态胶囊后面。秒数每秒跳一次，数字走等宽 + 表格数字，
+/* 距下次换班：挂在状态胶囊后面。秒数每秒跳一次，数字走等宽 + 表格数字，
    否则整行会跟着字宽来回抖。
 
    数字是这一行里唯一会动的、也是扫卡片时第一眼要找的东西，所以加重到正文色 + 700
@@ -3458,8 +3465,20 @@ input[type='number']::-webkit-inner-spin-button {
   flex: 1 1 0;
   min-width: 2px;
   border-radius: 3px;
-  background: color-mix(in srgb, var(--ink) 10%, transparent);
+  /* 成员段走主题绿（浅一档），当班段用同一族的实色 —— 时间轴整条读起来是
+     一条绿色的排班带，谁在班上一眼就看出来，不用靠深浅灰去猜 */
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
   transition: background var(--t-base) var(--ease);
+}
+
+/* 空档段：斜条纹。空档不是一种状态色，是「没有内容」，所以只用中性墨色透明度，
+   在浅底和深底上都读得出来，不跟绿/蓝主题抢色相。 */
+.timeline-seg.is-gap {
+  background: repeating-linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--ink) 16%, transparent) 0 4px,
+    transparent 4px 8px
+  );
 }
 
 .timeline-seg.duty {
@@ -4398,23 +4417,19 @@ input[type='number']::-webkit-inner-spin-button {
   color: var(--muted-soft);
 }
 
+/* 工时只读：由起止时刻算出来，右对齐成「5 小时」，和上面那排时刻输入框同一档字号 */
 .member-hours {
   display: flex;
   align-items: center;
-  gap: 5px;
-  width: 92px;
+  /* 居中而不是右贴：右对齐会紧挨删除按钮，左边空一大块，看着像掉队了 */
+  justify-content: center;
+  /* 行是 align-items: flex-end（输入框更高），这行文字得自己居中才对得齐框里的时刻 */
+  align-self: center;
+  width: 76px;
   flex-shrink: 0;
-}
-
-.member-hours input {
-  flex: 1;
-  min-width: 0;
-}
-
-.member-hours span {
-  flex: none;
   font-size: 12px;
   color: var(--muted-soft);
+  font-variant-numeric: tabular-nums;
 }
 
 /* 均衡组成员行的「下班后」：和换班行的时刻 / 工时同高，不额外撑高整行 */

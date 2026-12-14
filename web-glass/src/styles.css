@@ -564,6 +564,11 @@ a:hover {
   --btn-border: transparent;
   box-shadow: none;
   color: var(--ink-soft);
+  /* 透明底不需要模糊。留着 backdrop-filter 会让它变成采样元素：邻居（设置页
+     sticky 的「保存」条）hover 提升合成层时重新采样，按钮上方会浮出一条亮线，
+     滚动一下又没了。纯图标 ghost 早就这么关掉了，这里补齐。 */
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .btn.ghost:hover:not(:disabled) {
@@ -1411,16 +1416,17 @@ input[type='number']::-webkit-inner-spin-button {
   box-shadow: none;
 }
 
-/* 均衡组状态胶囊的圆点：跟主题蓝走。原先继承 currentColor（--pill-ink 深墨），
-   压在浅蓝胶囊上像一颗灰点，和左边蓝色的天平图标对不上。 */
-.badge-balance .dot {
+/* 均衡组状态胶囊的圆点：绿系胶囊的文字被压成 --pill-ink 深墨，
+   圆点得单独走主题蓝，否则像一颗灰点，和左边蓝色的天平图标对不上。
+   只限 .green —— 红 / 灰 / 蓝各档跟文字色走（红胶囊配蓝点更怪）。 */
+.badge-balance.green .dot {
   background: var(--pill-dot);
 }
 
-/* 换班组状态胶囊（正常排班中 / 故障转移 …）：圆点同样走主题蓝，
-   和「运行中」胶囊的蓝点同一块色。只改颜色，不加运行中那颗的 3px 柔光环，
-   静态状态不需要任何光晕或动画。 */
-.badge-shift .dot {
+/* 换班组状态胶囊（正常排班中 / 故障转移 / 换班中 / 已停机）：同上，
+   只有绿系需要单独指定蓝点。黄 / 红 / 灰继承 currentColor，
+   和经典主题一致——「换班中」那颗跳动点就是胶囊的黄色。 */
+.badge-shift.green .dot {
   background: var(--pill-dot);
 }
 
@@ -1468,6 +1474,13 @@ input[type='number']::-webkit-inner-spin-button {
   background: transparent;
   border-color: transparent;
   font-weight: 500;
+}
+
+/* 换班组状态里的灰档（空档中 / 待排班 / 已停用）：中性状态不抢眼，但仍然是
+   一颗胶囊 —— 只铺一层极淡的墨色底 + 同色描边，不是一行散字 */
+.badge-shift.gray {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  border-color: color-mix(in srgb, var(--ink) 14%, transparent);
 }
 
 .badge.pulse .dot {
@@ -3143,7 +3156,7 @@ input[type='number']::-webkit-inner-spin-button {
   margin-right: 5px;
 }
 
-/* 距下次切换：挂在状态胶囊后面。秒数每秒跳一次，用 tabular-nums 固定数字宽度，
+/* 距下次换班：挂在状态胶囊后面。秒数每秒跳一次，用 tabular-nums 固定数字宽度，
    否则整行会跟着字宽来回抖。
 
    数字跟正文用同一套系统字体（不再用硬朗的等宽字体），字重 550：比标签重一档就够跳，
@@ -3650,13 +3663,24 @@ input[type='number']::-webkit-inner-spin-button {
   flex: 1 1 0;
   min-width: 2px;
   border-radius: 3px;
-  background: color-mix(in srgb, var(--ink) 10%, transparent);
+  /* 成员段走主题蓝（浅一档），当班段用同一族的实色 —— 整条时间轴是一条蓝色
+     排班带，和左边蓝色的循环图标同一族，谁在班上一眼就看出来 */
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
   transition: background var(--t-base) var(--ease);
 }
 
-/* 当班时段不再用归属绿，改成中性深一点的墨色：靠深浅而非颜色区分现在轮到谁 */
 .timeline-seg.duty {
-  background: color-mix(in srgb, var(--ink) 34%, transparent);
+  background: color-mix(in srgb, var(--accent) 88%, transparent);
+}
+
+/* 空档段：斜条纹。空档不是一种状态色，是「没有内容」，所以只用中性墨色透明度，
+   浅底和深底上都读得出来，不跟绿/蓝主题抢色相。 */
+.timeline-seg.is-gap {
+  background: repeating-linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--ink) 16%, transparent) 0 4px,
+    transparent 4px 8px
+  );
 }
 
 /* -------------------------------------------------------------- 事件流 */
@@ -4622,23 +4646,19 @@ body:has(.overlay) .main-area {
   color: var(--muted-soft);
 }
 
+/* 工时只读：由起止时刻算出来，右对齐成「5 小时」，和上面那排时刻输入框同一档字号 */
 .member-hours {
   display: flex;
   align-items: center;
-  gap: 5px;
-  width: 92px;
+  /* 居中而不是右贴：右对齐会紧挨删除按钮，左边空一大块，看着像掉队了 */
+  justify-content: center;
+  /* 行是 align-items: flex-end（输入框更高），这行文字得自己居中才对得齐框里的时刻 */
+  align-self: center;
+  width: 76px;
   flex-shrink: 0;
-}
-
-.member-hours input {
-  flex: 1;
-  min-width: 0;
-}
-
-.member-hours span {
-  flex: none;
   font-size: 12px;
   color: var(--muted-soft);
+  font-variant-numeric: tabular-nums;
 }
 
 /* 均衡组成员行的「下班后」：和换班行的时刻 / 工时同高，不额外撑高整行 */
@@ -5150,9 +5170,9 @@ body:has(.overlay) .main-area {
   -webkit-backdrop-filter: blur(10px) saturate(1.25);
 }
 
-/* 设置页左侧分类：配色跟主菜单（.nav-item）对齐 —— 未选中是正文灰 + 品牌绿图标，
-   悬停压一层和侧栏同档的灰，选中是一颗实心品牌绿药丸（白字白图标）。
-   这样从侧栏点进设置，两套导航是同一套语言，不会一个青绿一个白卡。 */
+/* 设置页左侧分类：配色跟主菜单（.nav-item）对齐 —— 未选中是正文灰 + 主题蓝图标，
+   悬停压一层和侧栏同档的灰，选中是一颗实心药丸（深蓝字 + 跟随字色的图标）。
+   这样从侧栏点进设置，两套导航是同一套语言，不会一个蓝一个白卡。 */
 .settings-nav button {
   display: flex;
   align-items: center;
@@ -5174,9 +5194,10 @@ body:has(.overlay) .main-area {
     color var(--t-fast) var(--ease);
 }
 
-/* 图标同样是品牌绿；选中时跟着白字走 currentColor，一颗药丸只有一个色相 */
+/* 图标和主菜单「运行概览 / 实例管理 / DNS解析」同一档可见蓝；选中时跟着白字走
+   currentColor，一颗药丸只有一个色相 */
 .settings-nav button svg {
-  color: var(--muted-soft);
+  color: var(--blue-line);
   opacity: 0.9;
   flex-shrink: 0;
   transition: opacity var(--t-fast) var(--ease);
@@ -5258,6 +5279,10 @@ body:has(.overlay) .main-area {
   backdrop-filter: blur(10px) saturate(1.25);
   -webkit-backdrop-filter: blur(10px) saturate(1.25);
   box-shadow: var(--shadow-2);
+  /* sticky + 半透明模糊条浮在滚动内容上，自己必须独占一层：否则里面按钮 hover
+     上移 1px 时整条要重新采样背景，下沿会留下一条亮线（浅色深色都有）。 */
+  will-change: transform;
+  isolation: isolate;
 }
 
 .settings-actions .foot-note {

@@ -38,6 +38,7 @@ os.environ["CDT_DATA_DIR"] = _TMP
 os.environ["CDT_DRY_RUN"] = "1"
 os.environ["CDT_MOCK_OP_DELAY"] = "0"
 
+from _shift_slots import pair as _pair  # noqa: E402
 from app import aliyun, db, notify, repo, settings, shift  # noqa: E402
 
 TZ = dt.timezone(dt.timedelta(hours=8))
@@ -378,8 +379,7 @@ class DayCycleUntouched(_Base):
                 "name": "日组",
                 "enabled": True,
                 "members": [
-                    {"server_id": a, "hours": 12},
-                    {"server_id": b, "hours": 12},
+                    *_pair(a, b),
                 ],
             }
         )

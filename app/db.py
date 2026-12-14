@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+import time
 from typing import Any, Iterable
 
 from . import settings
@@ -508,6 +509,57 @@ def _migrate(conn: sqlite3.Connection) -> None:
         "WHERE threshold_gb <= 0 OR threshold_gb > quota_gb",
         (pct,),
     )
+
+    _migrate_day_slots(conn)
+
+
+def _migrate_day_slots(conn: sqlite3.Connection) -> None:
+    """一天一轮的组：把「只填了小时数」的成员补成起止时刻。
+
+    以前一天一轮还有一套「按小时数首尾相接一直循环」的算法，周期会跨天漂移
+    （5 小时 + 2 小时 → 每 7 小时一轮，每天的交班点往前挪 3 小时）。现在一天一轮
+    只有「当天 0–24 点的一张排班表」，时刻是唯一的数据来源，工时是派生值。
+
+    老组只存了 hours、没有时刻，这里按各自小时数的比例铺满一整天
+    （5 小时 + 2 小时 → 17:09 + 06:51）。**不能照字面从 0 点排**：那样 5+2 只剩
+    7 小时有人当班，升级后每天多出 17 小时空档、实例整天停着，等于悄悄把用户
+    的运行时长砍掉一大半。按比例铺满才和升级前「一直有人在班」的行为一致。
+    已经是时刻表的组一个字节都不动。
+    """
+    groups = conn.execute(
+        "SELECT id FROM shift_groups WHERE COALESCE(cycle, 'day') <> 'month'"
+    ).fetchall()
+    for (group_id,) in groups:
+        rows = conn.execute(
+            "SELECT id, hours, start_time, end_time FROM shift_members "
+            "WHERE group_id=? AND enabled=1 ORDER BY position",
+            (group_id,),
+        ).fetchall()
+        if not rows:
+            continue
+        # 只要还有一台填了时刻，就当这张表已经迁过（混填是非法配置，不在这里修）
+        if any((row["start_time"] or "") and (row["end_time"] or "") for row in rows):
+            continue
+        weights = [float(row["hours"] or 0) for row in rows]
+        if sum(weights) <= 0:
+            weights = [1.0] * len(rows)
+        total = sum(weights)
+        cursor = 0
+        for index, (row, weight) in enumerate(zip(rows, weights)):
+            # 最后一位兜到 24:00，除不尽的余数全给他，保证正好铺满一天
+            end = 1440 if index == len(rows) - 1 else cursor + max(1, round(weight / total * 1440))
+            conn.execute(
+                "UPDATE shift_members SET start_time=?, end_time=?, hours=? WHERE id=?",
+                (
+                    f"{(cursor % 1440) // 60:02d}:{(cursor % 1440) % 60:02d}",
+                    f"{(end % 1440) // 60:02d}:{(end % 1440) % 60:02d}",
+                    round((end - cursor) / 60, 2),
+                    row["id"],
+                ),
+            )
+            cursor = end
+        # 排班表整张换了，轮换起点也得跟着重置，否则旧 run 的 slot 键对不上
+        conn.execute("UPDATE shift_groups SET anchor_at=? WHERE id=?", (int(time.time()), group_id))
 
 
 def init_db() -> None:

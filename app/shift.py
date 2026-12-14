@@ -205,10 +205,11 @@ def _is_timetable_group(group: dict[str, Any]) -> bool:
     )
 
 
-def _duty_at_timetable(group: dict[str, Any], now_ts: float) -> tuple[dict[str, Any], int]:
+def _duty_at_timetable(group: dict[str, Any], now_ts: float) -> tuple[dict[str, Any], int] | None:
     """固定时刻表模式：按每天真实时钟判定当班。
 
-    每个成员占据一天内的 [start, end) 分钟区间，全组刚好把 0–24 点分完；
+    每个成员占据一天内的 [start, end) 分钟区间；没被任何区间覆盖的分钟就是空档，
+    返回 None —— 空档期全组停机，由 `_run_group` 处理。
     end == 0（保存时的 00:00 / 面板上的 24:00）表示这一段到午夜为止。
     真正的跨天配置已在保存时拒绝，这里保留 [start, 1440) ∪ [0, end) 的写法
     只为兼容历史数据。
@@ -235,9 +236,8 @@ def _duty_at_timetable(group: dict[str, Any], now_ts: float) -> tuple[dict[str, 
             if minute_of_day >= start or minute_of_day < end:
                 return member, _shift_start_ts(now, start)
 
-    # 没命中（理论上不该发生），退回第一台
-    first = members[0]
-    return first, _shift_start_ts(now, _hhmm_to_minutes(first.get("start_time")))
+    # 没命中 = 空档：全组停机，别拿一台不相干的机器顶上去
+    return None
 
 
 def _shift_start_ts(now: dt.datetime, start_minutes: int) -> int:
@@ -265,15 +265,23 @@ def is_month_cycle(group: dict[str, Any]) -> bool:
 def active_members(group: dict[str, Any]) -> list[dict[str, Any]]:
     """启用的成员，按登记顺序。
 
-    一月一轮看天数，一天一轮看工时：两个字段各自代表「这台能上班」的凭据，
-    混着判会让月模式的成员（hours 可能是 0）整组消失。
+    一月一轮看天数，一天一轮看起止时刻：两个字段各自代表「这台能上班」的凭据，
+    混着判会让月模式的成员（时刻是空的）整组消失。一天一轮的工时是派生值，
+    不再参与判定 —— 没填时刻的成员排不进当天 0–24 点那张表。
     """
     month = is_month_cycle(group)
     members = [
         member
         for member in group.get("members") or []
         if member.get("enabled")
-        and (float(member.get("days") or 0) > 0 if month else float(member.get("hours") or 0) > 0)
+        and (
+            int(member.get("days") or 0) > 0
+            if month
+            else (
+                _hhmm_to_minutes(member.get("start_time")) >= 0
+                and _hhmm_to_minutes(member.get("end_time")) >= 0
+            )
+        )
     ]
     return sorted(members, key=lambda item: int(item.get("position") or 0))
 
@@ -284,19 +292,23 @@ def _month_layout(
     """当月排班表：[(成员, 起始日, 结束日)]，日号从 1 开始、含首尾。
 
     日号只管「哪几天」，具体几点交接由 `switch_time` 决定（见 `_schedule_now`）：
-    每段实际覆盖 D 日 switch_time → D+n 日 switch_time。前面的人各上自己填的天数，
-    最后一位一直排到月末 —— 28/29/30/31 天的月份因此能自动伸缩，不用每月改配置。
+    每段实际覆盖 D 日 switch_time → D+n 日 switch_time。
+
+    每台严格按自己填的天数排，排不满整月就是空档（没排到的日子全组按「下班后」
+    动作处理）。「平摊天数」按钮会把整月分完，所以平摊出来的组永远不会空档；
+    只有手动改短才会留空档，这正是「手改即自定义」的语义。
+
+    段数超出当月天数时按 `remaining` 截断（2 月 28 天、用户填到 30 号 → 排到 28）。
     """
     members = active_members(group)
     days_in_month = calendar.monthrange(year, month)[1]
     layout: list[tuple[dict[str, Any], int, int]] = []
     cursor = 1
-    for index, member in enumerate(members):
+    for member in members:
         remaining = days_in_month - cursor + 1
         if remaining <= 0:
             break
-        span = remaining if index == len(members) - 1 else int(member.get("days") or 0)
-        span = min(max(span, 0), remaining)
+        span = min(max(int(member.get("days") or 0), 0), remaining)
         if span <= 0:
             continue
         layout.append((member, cursor, cursor + span - 1))
@@ -324,16 +336,19 @@ def _duty_at_month(group: dict[str, Any], now_ts: float) -> tuple[dict[str, Any]
     for member, start_day, end_day in layout:
         if start_day <= now.day <= end_day:
             return member, start_of(start_day)
-    # 排班表没盖住今天（前面的人把整月排完、最后一位没位置）：让第一位兜底，
-    # 至少保证有一台在跑，不要出现「谁都不当班」
-    if not layout:
-        return None
-    member, start_day, _ = layout[0]
-    return member, start_of(start_day)
+    # 没盖住今天 = 空档日：全组停机，由 `_run_group` 处理。
+    # 以前这里让第一位兜底，等于把用户没排的日子偷偷排给第一台。
+    return None
 
 
 def duty_at(group: dict[str, Any], now_ts: float) -> tuple[dict[str, Any], int] | None:
-    """返回 (当班成员, 该班次开始时间戳)。按 position 顺序循环轮换。"""
+    """返回 (当班成员, 该班次开始时间戳)。
+
+    一天一轮 = 当天 0–24 点的一张排班表，一月一轮 = 按日期排。两种都靠真实时钟
+    判定，没排到的时段是空档（返回 None）。以前还有一套「按小时数首尾相接一直
+    循环」的算法，周期会跨天漂移（5 小时 + 2 小时 → 每天的交班点往前挪 3 小时），
+    和「一天一轮」这个名字对不上，已删除。
+    """
     members = active_members(group)
     if len(members) < 2:
         return None
@@ -341,23 +356,7 @@ def duty_at(group: dict[str, Any], now_ts: float) -> tuple[dict[str, Any], int] 
     if is_month_cycle(group):
         return _duty_at_month(group, now_ts)
 
-    if _is_timetable_group(group):
-        return _duty_at_timetable(group, now_ts)
-
-    total = sum(float(m["hours"]) for m in members) * 3600
-    anchor = float(group.get("anchor_at") or group.get("created_at") or now_ts)
-    elapsed = max(0.0, now_ts - anchor)
-    cycle_index = int(elapsed // total)
-    offset = elapsed - cycle_index * total
-
-    accumulated = 0.0
-    for member in members:
-        span = float(member["hours"]) * 3600
-        if offset < accumulated + span:
-            return member, int(anchor + cycle_index * total + accumulated)
-        accumulated += span
-    last = members[-1]
-    return last, int(anchor + cycle_index * total + accumulated - float(last["hours"]) * 3600)
+    return _duty_at_timetable(group, now_ts)
 
 
 def actual_duty(group: dict[str, Any], now_ts: float) -> tuple[dict[str, Any], int] | None:
@@ -552,20 +551,7 @@ def next_switch_at(group: dict[str, Any], now_ts: float) -> float | None:
     if is_month_cycle(group):
         return _next_switch_month(group, now_ts)
 
-    if _is_timetable_group(group):
-        return _next_switch_timetable(group, now_ts)
-
-    total = sum(float(m["hours"]) for m in members) * 3600
-    anchor = float(group.get("anchor_at") or group.get("created_at") or now_ts)
-    elapsed = max(0.0, now_ts - anchor)
-    cycle_index = int(elapsed // total)
-    offset = elapsed - cycle_index * total
-    accumulated = 0.0
-    for member in members:
-        accumulated += float(member["hours"]) * 3600
-        if offset < accumulated:
-            return anchor + cycle_index * total + accumulated
-    return anchor + (cycle_index + 1) * total
+    return _next_switch_timetable(group, now_ts)
 
 
 def _next_switch_month(group: dict[str, Any], now_ts: float) -> float:
@@ -582,15 +568,27 @@ def _next_switch_month(group: dict[str, Any], now_ts: float) -> float:
         base = now.replace(day=day, hour=0, minute=0, second=0, microsecond=0)
         return float(int((base + dt.timedelta(days=1) + switch).timestamp()))
 
+    def start_of(day: int) -> float:
+        base = now.replace(day=day, hour=0, minute=0, second=0, microsecond=0)
+        return float(int((base + switch).timestamp()))
+
     for _member, start_day, end_day in layout:
         if start_day <= now.day <= end_day:
             return after(end_day)
+    # 空档日：下一班 = 本月后面最近那一段的起点；本月已经没有段了就是下月 1 号
+    for _member, start_day, _end_day in layout:
+        if start_day > now.day:
+            return start_of(start_day)
     # 兜底：本月最后一天之后的那次交接
     return after(calendar.monthrange(now.year, now.month)[1])
 
 
 def _next_switch_timetable(group: dict[str, Any], now_ts: float) -> float:
-    """固定时刻表模式：下一班开始时刻 = 当前班次的结束时刻。"""
+    """固定时刻表模式：下一班开始时刻 = 当前班次的结束时刻。
+
+    当前处在空档时，下一班是「今天还没到的最近一个起始时刻」，今天都过了就取
+    明天最早的起始时刻 —— 这样空档结束的那一刻正好触发下一轮对账。
+    """
     members = active_members(group)
     tz_name = _group_timezone(group)
     now = dt.datetime.fromtimestamp(now_ts, _timezone(tz_name))
@@ -613,8 +611,97 @@ def _next_switch_timetable(group: dict[str, Any], now_ts: float) -> float:
                 if candidate <= now:
                     candidate += dt.timedelta(days=1)
                 return int(candidate.timestamp())
-    # 兜底
-    return now_ts + 3600
+
+    # 空档：今天还没到的最近一个 start，都没有就明天最早的 start
+    starts = [m for m in (_hhmm_to_minutes(x.get("start_time")) for x in members) if m >= 0]
+    if not starts:
+        return now_ts + 3600
+    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    future = [m for m in starts if m > minute_of_day]
+    if future:
+        return int((today_start + dt.timedelta(minutes=min(future))).timestamp())
+    return int((today_start + dt.timedelta(days=1, minutes=min(starts))).timestamp())
+
+
+def is_gap_group(group: dict[str, Any]) -> bool:
+    """这个组会不会出现「排班空档」——即 duty_at 返回 None 是空档而不是配置不足。
+
+    两种模式都可能留空档：一天一轮是当天 0–24 点的排班表没排满，一月一轮是
+    当月没排满。启用成员不足两台属于配置问题，不算空档。
+    """
+    if len(active_members(group)) < 2:
+        return False
+    return is_month_cycle(group) or _is_timetable_group(group)
+
+
+def gap_summary(group: dict[str, Any], now_ts: float) -> tuple[float, int]:
+    """这个组排不满的那一截有多长：(空档小时, 空档天数)。
+
+    一天一轮按当天 1440 分钟算；一月一轮按当月实际天数算，用的是排班表截断之后
+    的结果 —— 2 月填到 30 号会被截到 28，那两天不算空档。界面时间轴靠它画那截
+    灰色段。
+    """
+    if len(active_members(group)) < 2:
+        return 0.0, 0
+    if is_month_cycle(group):
+        now = _schedule_now(group, now_ts)
+        days_in_month = calendar.monthrange(now.year, now.month)[1]
+        layout = _month_layout(group, now.year, now.month)
+        covered = layout[-1][2] if layout else 0
+        return 0.0, max(0, days_in_month - covered)
+    if not _is_timetable_group(group):
+        return 0.0, 0
+    used = 0
+    for member in active_members(group):
+        start = _hhmm_to_minutes(member.get("start_time"))
+        end = _hhmm_to_minutes(member.get("end_time"))
+        if start < 0 or end < 0:
+            continue
+        # end == 0 表示「到午夜」，按 1440 算
+        used += (end - start) if end > start else (1440 - start + end)
+    return round(max(0, 1440 - used) / 60, 2), 0
+
+
+def _gap_slot_key(group: dict[str, Any], now_ts: float) -> str:
+    """空档的去重键：这段空档开始的时间戳。
+
+    同一段空档内每分钟算出来的键相同，所以事件和「已停机」的判断只做一次；
+    跨天空档（22:00–06:00）也算一段，不会在午夜被切成两条。
+    """
+    tz_name = _group_timezone(group)
+    if is_month_cycle(group):
+        now = _schedule_now(group, now_ts)
+        layout = _month_layout(group, now.year, now.month)
+        switch = dt.timedelta(minutes=_switch_minutes(group))
+        prev_end = 0
+        for _member, start_day, end_day in layout:
+            if start_day > now.day:
+                break
+            prev_end = end_day
+        first_day = prev_end + 1 if prev_end else 1
+        base = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        return str(int((base + dt.timedelta(days=first_day - 1) + switch).timestamp()))
+
+    now = dt.datetime.fromtimestamp(now_ts, _timezone(tz_name))
+    minute_of_day = now.hour * 60 + now.minute
+    ends: list[int] = []
+    for member in active_members(group):
+        start = _hhmm_to_minutes(member.get("start_time"))
+        end = _hhmm_to_minutes(member.get("end_time"))
+        if start < 0 or end < 0:
+            continue
+        # 结束 00:00 = 到午夜，按 1440 算，空档从午夜起算
+        ends.append(1440 if end == 0 else end)
+    if not ends:
+        return str(int(now_ts))
+    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    past = [value for value in ends if value <= minute_of_day]
+    if past:
+        return str(int((today_start + dt.timedelta(minutes=max(past))).timestamp()))
+    # 今天还没有段结束：空档从昨天最后一段结束延续过来（跨午夜的那一段）
+    return str(
+        int((today_start - dt.timedelta(days=1) + dt.timedelta(minutes=max(ends))).timestamp())
+    )
 
 
 def current_member_index(group: dict[str, Any], now_ts: float) -> int:
@@ -1288,6 +1375,94 @@ class Engine:
     # ==================================================================
     # 联合换班
     # ==================================================================
+    def _run_gap(
+        self, group: dict[str, Any], config: dict[str, str], now_ts: float
+    ) -> dict[str, Any]:
+        """空档期：全组停机，不动 DNS、不发通知、正常情况不记事件。
+
+        「停机」走实例设置里的停机模式（节省停机 / 普通停机），跟超限停机、
+        手动关机是同一条路 —— 用户改了实例的停机模式，这里自动跟着变。
+
+        正常进入空档完全静默：换班报告只在本班次结算时发，空档到不了结算；
+        空档结束第一台接班走正常换班，自然发一条「换班完成」。唯一的事件是
+        停机失败，靠 `gapfail:<组>:<空档起点>` 去重 —— 空档持续几小时，
+        每分钟一条能把最近事件刷满。
+        """
+        group_id = int(group["id"])
+        name = group.get("name") or f"#{group_id}"
+        # 进空档那一刻如果上一班次的换班还没收尾（手点换班正好压在交班点上、
+        # 或上一班卡在「等待当班到位」），空档会把全组停掉，那条事件就再没人
+        # 收尾，最近事件里永远转圈。这里统一收一次；已经在空档里重复进来时
+        # 没有 running 事件，等于空操作。
+        _close_group_events(group_id, "已进入空档，本节换班中止")
+        servers: list[dict[str, Any]] = []
+        for member in active_members(group):
+            server = repo.get_server(int(member["server_id"]), decrypt_secret=True)
+            if server is not None:
+                servers.append(server)
+        if not servers:
+            self._clear_awaiting(group_id)
+            return {"group_id": group_id, "skipped": "空档期没有可处理的成员"}
+
+        stopped: list[str] = []
+        waiting: list[str] = []
+        failed: list[str] = []
+        for server in servers:
+            label = str(server.get("label") or f"#{int(server['id'])}")
+            # 库里的快照可能是上一轮的：读不到实时状态时宁可这轮不动，
+            # 也不要对着「其实已经在停」的机器重复下发（阿里云会直接报错）
+            try:
+                _refresh(server, with_traffic=False)
+            except Exception:  # noqa: BLE001
+                waiting.append(label)
+                continue
+            if _is_stopped_any_mode(server):
+                continue
+            if str(server.get("instance_status") or "") == "Stopping":
+                waiting.append(label)
+                continue
+            try:
+                mode = stop_server_by_pref(server)
+            except Exception as exc:  # noqa: BLE001
+                failed.append(f"{label}（{_brief_exc(exc)}）")
+                continue
+            stopped.append(f"{label}（{messages.mode_label(mode) or '停机'}）")
+
+        if stopped:
+            self._mark_awaiting(group_id, f"gap:{group_id}")
+
+        # 正常进入空档是静默的：不记事件、不发通知。换班报告只在本班次结算时发，
+        # 空档永远到不了结算；空档结束第一台接班走正常换班，自然发一条「换班完成」。
+        # 唯一留痕的是**停机失败** —— 机器没停掉还占着流量额度，静默等于把问题藏起来。
+        fail_flag = f"gapfail:{group_id}:{_gap_slot_key(group, now_ts)}"
+        if failed and not repo.get_flag(fail_flag):
+            # 空档持续期间只记一次，避免每分钟刷一条
+            repo.set_flag(fail_flag)
+            # 概览与换班事件同一套写法：状态 + 台数 + 结论，逗号并列
+            detail = f"空档中，待机 {len(servers)} 台，停机失败 {len(failed)} 台"
+            event_id = repo.add_event(
+                "shift_gap",
+                messages.ev("空档期停机失败", messages.obj_group(str(name))),
+                detail,
+                level="error",
+                group_id=group_id,
+            )
+            if stopped:
+                repo.add_event_progress(event_id, "已下发停机：" + "、".join(stopped))
+            if waiting:
+                repo.add_event_progress(event_id, "等待停机到位：" + "、".join(waiting))
+            repo.add_event_progress(event_id, "停机失败：" + "、".join(failed))
+        if not failed:
+            repo.clear_flag(fail_flag)
+
+        return {
+            "group_id": group_id,
+            "gap": True,
+            "stopped": len(stopped),
+            "waiting": len(waiting),
+            "failed": len(failed),
+        }
+
     def reconcile_group(
         self,
         group: dict[str, Any],
@@ -1323,6 +1498,9 @@ class Engine:
 
         picked = actual_duty(group, now_ts)
         if picked is None:
+            if is_gap_group(group):
+                # 排班表留的空档：全组停机，不换班、不动 DNS、不发通知
+                return self._run_gap(group, config, now_ts)
             # 所有成员都停用 / 只剩一台：排不出当班，正在转的事件同样要收尾
             _close_group_events(group_id, "启用成员不足两台，排不出当班，流程中止")
             self._clear_awaiting(group_id)
@@ -2729,6 +2907,16 @@ class Engine:
 
             picked = actual_duty(group, now_ts)
             if picked is None:
+                if is_gap_group(group):
+                    # 新建组正好落在空档：按空档处理（全组停机），不当成配置错误
+                    gap_result = self._run_gap(group, config, now_ts)
+                    repo.add_event(
+                        "group_new",
+                        messages.ev("新建换班组", messages.obj_group(str(name))),
+                        "当前处在排班空档期，已按实例停机模式把组员停机",
+                        group_id=group_id,
+                    )
+                    return {"group_id": group_id, "gap": True, "result": gap_result}
                 repo.add_event(
                     "group_new",
                     messages.ev("新建换班组", messages.obj_group(str(name))),
@@ -2934,12 +3122,10 @@ class Engine:
     def manual_switch(self, group_id: int) -> dict[str, Any]:
         """立即跳到下一台当班。
 
-        一天一轮的 hours 模式：把轮换起点 anchor_at 平移到下一班的开头。
-        按真实时钟决定当班的模式（固定时刻表、一月一轮）：anchor 不起作用，
-        改走 shift_runs 的 manual/duty_server_id 覆盖 —— reconcile_group 会沿用
-        这个手动指定，把下一台拉起来、停掉原当班，走完整流程后发报告。
-
-        两种模式都只开一条「手动换班」事件，后续进度全部追加到这条上。
+        当班由真实时钟决定（一天一轮的时刻表、一月一轮的日期表），anchor_at
+        不起作用：改走 shift_runs 的 manual/duty_server_id 覆盖 ——
+        reconcile_group 会沿用这个手动指定，把下一台拉起来、停掉原当班，
+        走完整流程后发报告。只开一条「手动换班」事件，后续进度追加到这条上。
         """
         # 和后台调度抢同一把锁：否则两边会同时给同一批实例下指令
         if not self._lock.acquire(timeout=30):
@@ -2963,61 +3149,9 @@ class Engine:
             if len(members) < 2:
                 raise ValueError("组内启用的成员不足两台")
 
-            if is_month_cycle(group) or _is_timetable_group(group):
-                return self._finish_manual(
-                    self._manual_switch_timetable(group, config, now, now_ts)
-                )
-
-            # 「当前谁当班」必须走 actual_duty：本班次可能已经故障转移过、
-            # 也被手动切过，那时 run.duty_server_id 才是真相。以前这里按偏移量
-            # 从时钟推当前成员，一旦发生过转移，「下一台」算出来的正是那个已经被
-            # 覆盖上去的当班机 —— 用户点「立即换班」看着按钮转了一圈，机器没变。
-            picked_now = actual_duty(group, now_ts)
-            current_member = picked_now[0] if picked_now else members[0]
-
-            size = len(members)
-            current_index = next(
-                (
-                    index
-                    for index, member in enumerate(members)
-                    if int(member["server_id"]) == int(current_member["server_id"])
-                ),
-                -1,
+            return self._finish_manual(
+                self._manual_switch_timetable(group, config, now, now_ts)
             )
-            # current_index = -1（实际当班不在启用成员里：被移出组或已停用）时，
-            # next_index 落回 0，从队首重新开始，不会取到不存在的下一个。
-            next_index = (current_index + 1) % size
-            # 「下一台」在一个周期里的累计起点；把 anchor 挪到 now - 该起点，
-            # 此刻就正好落在下一班的开头。
-            cum_before_next = sum(float(m["hours"]) for m in members[:next_index]) * 3600
-
-            new_anchor = int(now_ts - cum_before_next)
-            dbmod.execute(
-                "UPDATE shift_groups SET anchor_at=? WHERE id=?", (new_anchor, group_id)
-            )
-            fresh = repo.get_group(group_id) or group
-            picked = duty_at(fresh, now_ts)
-            if picked is not None:
-                slot_key = str(picked[1])
-                # manual 与 failover 分开记：手动切的班次不该被当成故障转移。
-                # duty_server_id 必须显式写成目标机：anchor 精确到秒，新 slot 的键
-                # 有可能和旧 slot 同值（同一秒内连点、或 elapsed 正好落在整秒），
-                # 那一行上还留着上一次的当班，而 actual_duty 见到 manual=1 就直接
-                # 采信 duty_server_id —— 于是「点了换班，当班没动」。
-                repo.upsert_run(
-                    group_id,
-                    slot_key,
-                    manual=1,
-                    failover=0,
-                    duty_server_id=int(picked[0]["server_id"]),
-                    # 这次切换从此刻开始计时：换班超时按它算，起不来超过阈值
-                    # 才会如实报「换班异常」，不会被当成已经等了一整天。
-                    started_at=int(now_ts),
-                )
-                self._manual_event(
-                    group_id, slot_key, group.get("name") or "", current_member, picked[0]
-                )
-            return self._finish_manual(self.reconcile_group(fresh, config, now, now_ts))
         finally:
             if group_locked:
                 self._group_unlock(group_id)
@@ -3101,6 +3235,8 @@ class Engine:
         # 成员，算出来的「下一台」还是同一台，于是怎么点都换不回来。
         picked = actual_duty(group, now_ts)
         if picked is None:
+            if is_gap_group(group):
+                raise ValueError("当前是排班空档期，全组停机，没有可换的当班")
             raise ValueError("组内启用的成员不足两台")
         current_member, shift_start = picked
         slot_key = str(shift_start)
@@ -3437,7 +3573,7 @@ def _shift_span(
     end = member.get("end_time") or ""
     if slot_name or start or end:
         return messages.shift_period(slot_name, start, end)
-    # 老 hours 累加模式：没有时刻表，退回「机名（N 小时）」式表达
+    # 兜底：正常数据到不了这里（一天一轮必有起止时刻），缺时刻时退回「机名（N 小时）」
     hours = float(member.get("hours") or _hours_of(group, duty))
     label = str(duty.get("label") or "")
     return f"{label}（{hours:g} 小时）"
@@ -3448,7 +3584,7 @@ def member_span_label(group: dict[str, Any], member: dict[str, Any], now_ts: flo
 
     - 一月一轮 → `1–15 日`（本月这一段覆盖哪几天）
     - 固定时刻表 → `08:00–20:00`
-    - 其余（老 hours 累加）→ 空串，界面自己退回「N 小时」
+    - 缺时刻的异常数据 → 空串，界面自己退回「N 小时」
 
     界面三处（换班页成员行、轮换顺序、概览组卡片）都读这一个字段，
     免得前端各算一套，跟引擎排出来的段对不上。

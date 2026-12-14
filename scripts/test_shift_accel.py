@@ -31,6 +31,7 @@ os.environ["CDT_DATA_DIR"] = _TMP
 os.environ["CDT_DRY_RUN"] = "1"
 os.environ["CDT_MOCK_OP_DELAY"] = "0"
 
+from _shift_slots import pair as _pair  # noqa: E402
 from app import aliyun, db, repo, settings, shift  # noqa: E402
 
 
@@ -78,8 +79,7 @@ class _Base(unittest.TestCase):
                 "enabled": True,
                 "failover_enabled": True,
                 "members": [
-                    {"server_id": self.a_id, "hours": 12},
-                    {"server_id": self.b_id, "hours": 12},
+                    *_pair(self.a_id, self.b_id),
                 ],
             }
         )
@@ -444,8 +444,7 @@ class GroupLock(_Base):
                 "enabled": True,
                 "failover_enabled": True,
                 "members": [
-                    {"server_id": c_id, "hours": 12},
-                    {"server_id": d_id, "hours": 12},
+                    *_pair(c_id, d_id),
                 ],
             }
         )

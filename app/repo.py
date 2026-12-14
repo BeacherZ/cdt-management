@@ -978,6 +978,62 @@ def list_members(group_id: int) -> list[dict[str, Any]]:
     return [dict(row) for row in rows]
 
 
+def _minutes_to_hhmm(minutes: int) -> str:
+    """0–1440 分钟转 HH:MM。1440（午夜）写成 00:00，和库里「到午夜」的写法一致。"""
+    minutes = max(0, min(1440, int(minutes))) % 1440
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+def _hhmm_to_minutes(value: str) -> int:
+    """HH:MM 转当天分钟数，非法返回 -1（和 shift.py 的同名函数同口径）。"""
+    if not is_hhmm(value or ""):
+        return -1
+    hour_text, minute_text = value.split(":")
+    return int(hour_text) * 60 + int(minute_text)
+
+
+def _slot_hours(start: str, end: str) -> float:
+    """一段时刻覆盖多少小时；结束填 00:00 表示到午夜（= 1440 分钟）。"""
+    start_minutes = _hhmm_to_minutes(start)
+    end_minutes = _hhmm_to_minutes(end)
+    if start_minutes < 0 or end_minutes < 0:
+        return 0.0
+    span = end_minutes - start_minutes if end_minutes > start_minutes else 1440 - start_minutes + end_minutes
+    return round(span / 60, 2)
+
+
+def _fill_day_slots(members: list[dict[str, Any]]) -> None:
+    """一天一轮：工时由起止时刻反算；只发小时数的老写法从 0 点起顺序排。
+
+    一天一轮只有「当天 0–24 点的一张排班表」这一种形态，工时只是给界面看的
+    派生值。升级前的老组、外部脚本的老写法只发 hours，这里按各自小时数的比例
+    铺满一整天（5 小时 + 2 小时 → 17:09 + 06:51）：照字面从 0 点排只剩 7 小时
+    有人当班，等于把用户的运行时长砍掉一大半。要留空档就直接填起止时刻。
+    """
+    live = [m for m in members if m["enabled"]]
+    if not live:
+        return
+    timed = [m for m in live if m["start_time"] and m["end_time"]]
+    if timed and len(timed) != len(live):
+        raise ValueError("一天一轮的组，每台启用的成员都要填起止时刻")
+    if timed:
+        for member in live:
+            member["hours"] = _slot_hours(member["start_time"], member["end_time"])
+        return
+
+    weights = [float(m["hours"] or 0) for m in live]
+    if sum(weights) <= 0:
+        weights = [1.0] * len(live)
+    total = sum(weights)
+    cursor = 0
+    for index, (member, weight) in enumerate(zip(live, weights)):
+        end = 1440 if index == len(live) - 1 else cursor + max(1, round(weight / total * 1440))
+        member["start_time"] = _minutes_to_hhmm(cursor)
+        member["end_time"] = _minutes_to_hhmm(end)
+        member["hours"] = round((end - cursor) / 60, 2)
+        cursor = end
+
+
 def _group_conflict(members: list[dict[str, Any]], group_id: int) -> str:
     """同一台服务器不能同时编进两个**启用**的换班组。
 
@@ -1055,9 +1111,8 @@ def upsert_group(payload: dict[str, Any]) -> int:
         seen.add(server_id)
         hours = float(item.get("hours") or 0)
         days = int(item.get("days") or 0)
-        # 一月一轮按天数排，工时只是给界面看的估计值，不参与校验
-        if not month_cycle and (hours <= 0 or hours > 168):
-            raise ValueError("每台的运行时长应在 0–168 小时之间")
+        # 一天一轮的工时由起止时刻算出来（见下面的 _fill_day_slots），
+        # 客户端传什么都不作数；一月一轮按天数排，工时只是给界面看的估计值。
         if month_cycle and days < 0:
             raise ValueError("每台的天数不能是负数")
         slot_name = str(item.get("slot_name") or "").strip()
@@ -1067,7 +1122,7 @@ def upsert_group(payload: dict[str, Any]) -> int:
             # 按月轮换没有小时边界，起止时刻没有意义，直接清空免得存脏数据
             start_time = ""
             end_time = ""
-        # 时刻要么都空（走老 hours 累加），要么都填且格式合法
+        # 时刻要么都空（老写法，下面按小时数比例铺满 0–24 点），要么都填且格式合法
         if (start_time and not end_time) or (end_time and not start_time):
             raise ValueError("班次起止时刻要成对填写")
         if start_time and not is_hhmm(start_time):
@@ -1111,8 +1166,12 @@ def upsert_group(payload: dict[str, Any]) -> int:
             raise ValueError(f"合计 {total_days} 天，超过一个月最多 31 天")
         if total_days <= 0:
             raise ValueError("至少需要一台启用的成员，且天数大于 0")
-    elif sum(m["hours"] for m in members if m["enabled"]) <= 0:
-        raise ValueError("至少需要一台启用的成员，且时长大于 0")
+    else:
+        # 一天一轮只有「当天 0–24 点的一张排班表」这一种形态：工时是时刻算出来的，
+        # 不再有跨天累加的周期。老写法只发 hours 不发时刻的，按比例铺满 24 小时补上。
+        _fill_day_slots(members)
+        if not any(m["start_time"] and m["end_time"] for m in members if m["enabled"]):
+            raise ValueError("至少需要一台启用的成员，并填好起止时刻")
     if enabled:
         conflict = _group_conflict(members, group_id)
         if conflict:

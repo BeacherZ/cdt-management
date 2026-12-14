@@ -31,6 +31,7 @@ os.environ["CDT_DATA_DIR"] = _TMP
 os.environ["CDT_DRY_RUN"] = "1"
 os.environ["CDT_MOCK_OP_DELAY"] = "0"
 
+from _shift_slots import pair as _pair  # noqa: E402
 from app import api, db, repo, shift  # noqa: E402
 
 TZ = dt.timezone(dt.timedelta(hours=8))
@@ -196,7 +197,7 @@ class MonthSwitchTime(unittest.TestCase):
                 "name": "月租组",
                 "enabled": True,
                 "cycle": "day",
-                "members": [{"server_id": self.a, "hours": 12}, {"server_id": self.b, "hours": 12}],
+                "members": [*_pair(self.a, self.b)],
             }
         )
         group = repo.get_group(group_id) or {}

@@ -142,10 +142,13 @@ class MonthCycle(unittest.TestCase):
         self.assertNotIn("11–20", text)
 
     def test_disabled_member_does_not_take_days(self):
-        """停用的成员不占日子：他的天数清零，剩下的启用成员重排。
+        """停用的成员不占日子：他的天数清零，剩下的启用成员按自己填的天数排。
 
         否则界面上按「三行都在排」算出来 1–10 / 11–20 / 21–31，实际只跑
-        1–10 / 11–31，用户以为中间那段是那个人在顶。
+        1–10 / 11–21，用户以为中间那段是那个人在顶。
+
+        排不满整月的部分是空档（22–31 号全组停机），不再让最后一位自动补满 ——
+        这正是「手改即自定义」：想铺满就点「平摊天数」。
         """
         group_id = repo.upsert_group(
             {
@@ -164,7 +167,7 @@ class MonthCycle(unittest.TestCase):
         self.assertEqual(days[self.b], 0, "停用成员的天数应清零")
         layout = shift._month_layout(group, 2026, 10)  # noqa: SLF001
         self.assertEqual([(m["label"], s, e) for m, s, e in layout],
-                         [("香港-A", 1, 10), ("香港-C", 11, 31)])
+                         [("香港-A", 1, 10), ("香港-C", 11, 21)])
 
     def test_span_label_for_ui(self):
         """界面用的 span_label：月模式「1–10 日」，一天一轮的时刻表「08:00–20:00」。"""

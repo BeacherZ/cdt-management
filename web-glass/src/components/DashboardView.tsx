@@ -28,6 +28,8 @@ import { Badge, Empty, Meter, OwnerIcon, Ring, money, statusLabel, statusTone } 
 
 const EVENT_ICON: Record<string, typeof Info> = {
   shift_done: Zap,
+  // 空档期停机失败：唯一会记事件的空档情况，图标与「停机」同族
+  shift_gap: CloudOff,
   shift_failover: AlertTriangle,
   manual: Repeat,
   group_new: UserPlus,

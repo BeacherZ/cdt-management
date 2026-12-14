@@ -22,6 +22,7 @@ os.environ["CDT_DATA_DIR"] = _TMP.name
 os.environ["CDT_DRY_RUN"] = "1"
 os.environ["CDT_MOCK_OP_DELAY"] = "0"
 
+from _shift_slots import pair as _pair  # noqa: E402
 from app import aliyun, balance, db, ddns, dns, eip, messages, notify, repo, settings, shift  # noqa: E402
 
 db.init_db()
@@ -629,7 +630,7 @@ class EIPReplacement(unittest.TestCase):
                 standby_id, standby, standby_old = self.make_server(f"standby-{kind}")
                 payload = {
                     "name": f"group-{kind}", "enabled": True, "members": [
-                        {"server_id": duty_id, "hours": 12}, {"server_id": standby_id, "hours": 12},
+                        *_pair(duty_id, standby_id),
                     ],
                 }
                 if kind == dns.TARGET_GROUP:

@@ -39,6 +39,7 @@ os.environ["CDT_DATA_DIR"] = _TMP
 os.environ["CDT_DRY_RUN"] = "1"
 os.environ["CDT_MOCK_OP_DELAY"] = "0"
 
+from _shift_slots import pair as _pair  # noqa: E402
 from app import aliyun, db, notify, repo, shift  # noqa: E402
 
 TZ = dt.timezone(dt.timedelta(hours=8))
@@ -377,7 +378,7 @@ class SettledShiftReadBlip(_ShiftBase):
         self.status = {self.a: "Running", self.b: "Stopped"}
         self._wire()
         self.group_id = self._group(
-            [{"server_id": self.a, "hours": 12}, {"server_id": self.b, "hours": 12}]
+            [*_pair(self.a, self.b)]
         )
         self._settle(self.group_id)
         self.assertEqual(self._phase(), "settled")
@@ -444,7 +445,7 @@ class UnsettledTimeoutStillWorks(_ShiftBase):
         b = _make_server("待机B", "Running")
         self.status = {a: "Running", b: "Running"}
         self._wire()
-        group_id = self._group([{"server_id": a, "hours": 12}, {"server_id": b, "hours": 12}])
+        group_id = self._group([*_pair(a, b)])
 
         self._settle(group_id)
         # 人为把它退回「未结算」：阶段改回 switching、清掉已收尾的事件，锚点拨旧。

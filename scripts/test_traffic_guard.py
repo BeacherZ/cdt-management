@@ -33,6 +33,7 @@ os.environ["CDT_DATA_DIR"] = _TMP
 os.environ["CDT_DRY_RUN"] = "1"
 os.environ["CDT_MOCK_OP_DELAY"] = "0"
 
+from _shift_slots import pair as _pair  # noqa: E402
 from app import aliyun, db, repo, shift  # noqa: E402
 
 TZ = dt.timezone(dt.timedelta(hours=8))
@@ -207,8 +208,7 @@ class GroupPath(_Base):
                 "enabled": True,
                 "failover_enabled": True,
                 "members": [
-                    {"server_id": duty, "hours": 12},
-                    {"server_id": standby, "hours": 12},
+                    *_pair(duty, standby),
                 ],
             }
         )
@@ -246,8 +246,7 @@ class LimitStopPhase(_Base):
                 "enabled": True,
                 "failover_enabled": failover,
                 "members": [
-                    {"server_id": duty, "hours": 12},
-                    {"server_id": standby, "hours": 12},
+                    *_pair(duty, standby),
                 ],
             }
         )

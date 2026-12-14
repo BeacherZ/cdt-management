@@ -40,6 +40,18 @@ const STATUS_TONE: Record<string, Tone> = {
   Unknown: 'gray',
 }
 
+/** 工时文案：整小时写「12 小时」，带零头写「17 小时 9 分」。
+    工时现在由起止时刻算出来，按比例摊出来的时段常常带零头（17.15 小时），
+    小数读起来别扭，分钟才是人真正想看的。 */
+export function hoursText(hours: number): string {
+  const total = Math.round((hours || 0) * 60)
+  const h = Math.floor(total / 60)
+  const m = total % 60
+  if (m === 0) return `${h} 小时`
+  if (h === 0) return `${m} 分`
+  return `${h} 小时 ${m} 分`
+}
+
 export function statusTone(status: string): Tone {
   return STATUS_TONE[status] ?? 'gray'
 }
@@ -74,23 +86,19 @@ export function statusLabel(status: string, mode?: string | null) {
   return detail ? `${base} · ${detail}` : base
 }
 
-/** 换班组徽章配色：正常绿、故障转移黄、手动换班 / 换班中蓝、熔断与异常红、其余灰 */
+/** 换班组徽章配色：正常绿、换班 / 故障转移黄、已停机与异常红、其余灰 */
 export function groupStateTone(state: string): Tone {
   if (state === 'scheduled') return 'green'
   if (state === 'failover') return 'amber'
-  if (state === 'recovering') return 'amber'
-  if (state === 'manual') return 'amber'
   if (state === 'switching') return 'amber'
-  if (state === 'breaker') return 'red'
-  // 超限停机比熔断轻一档：只停了当班，不是整组都没法接
-  if (state === 'limit_stop') return 'amber'
+  if (state === 'stopped') return 'red'
   if (state === 'error') return 'red'
   return 'gray'
 }
 
 /** 只在「正在动」的状态上闪，静态状态闪起来像在报警 */
 export function groupStatePulse(state: string): boolean {
-  return state === 'switching' || state === 'recovering'
+  return state === 'switching'
 }
 
 /* -------------------------------------------------------------- 归属图标 */
