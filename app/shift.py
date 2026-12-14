@@ -294,26 +294,46 @@ def _month_layout(
     日号只管「哪几天」，具体几点交接由 `switch_time` 决定（见 `_schedule_now`）：
     每段实际覆盖 D 日 switch_time → D+n 日 switch_time。
 
-    每台严格按自己填的天数排，排不满整月就是空档（没排到的日子全组按「下班后」
-    动作处理）。「平摊天数」按钮会把整月分完，所以平摊出来的组永远不会空档；
-    只有手动改短才会留空档，这正是「手改即自定义」的语义。
+    **位置由成员自己的起止日决定**，不再从 1 号顺序累加。这样每段之间可以留空
+    （1–8 当班、9–14 停机、15–24 再当班），月末排不满也是空档。重叠由保存时拦住
+    （repo / api 都校验），引擎这里只按起日排序后照表执行。
 
-    段数超出当月天数时按 `remaining` 截断（2 月 28 天、用户填到 30 号 → 排到 28）。
+    段数超出当月天数时按当月天数截断（2 月 28 天、用户填到 30 号 → 排到 28）。
+    老数据（start_day=0）兜底走「按 days 从 1 号顺序铺」，迁移跑过之后不会走到这里。
     """
     members = active_members(group)
     days_in_month = calendar.monthrange(year, month)[1]
-    layout: list[tuple[dict[str, Any], int, int]] = []
-    cursor = 1
+    segments: list[tuple[dict[str, Any], int, int]] = []
+    legacy: list[dict[str, Any]] = []
     for member in members:
-        remaining = days_in_month - cursor + 1
-        if remaining <= 0:
-            break
-        span = min(max(int(member.get("days") or 0), 0), remaining)
+        start = int(member.get("start_day") or 0)
+        end = int(member.get("end_day") or 0)
+        if start <= 0 or end < start:
+            # 兜底：老数据只填了 days，位置留到第二遍再定
+            legacy.append(member)
+            continue
+        start = max(1, start)
+        end = min(end, days_in_month)
+        if end < start:
+            # 整段都在月末之外（2 月填了 30–31）：这一段当月不生效
+            continue
+        segments.append((member, start, end))
+    # 兜底段从「已占用的最后一天之后」开始，不能从 1 号起累加：
+    # 「第一台 days=20 + 第二台显式 15–24」这种半新半旧的数据，从 1 号铺会算出
+    # 1–20 与 15–24 重叠 —— 引擎按起日取第一个命中，第二台那 6 天被静默吃掉，
+    # 空档天数也会把重叠的 6 天算两遍。先收显式段，再往后接，重叠就无从产生。
+    cursor = max((end for _member, _start, end in segments), default=0) + 1
+    for member in legacy:
+        span = max(int(member.get("days") or 0), 0)
         if span <= 0:
             continue
-        layout.append((member, cursor, cursor + span - 1))
-        cursor += span
-    return layout
+        start, end = cursor, min(cursor + span - 1, days_in_month)
+        if end < start:
+            continue
+        segments.append((member, start, end))
+        cursor = end + 1
+    segments.sort(key=lambda item: item[1])
+    return segments
 
 
 def _duty_at_month(group: dict[str, Any], now_ts: float) -> tuple[dict[str, Any], int] | None:
@@ -647,8 +667,11 @@ def gap_summary(group: dict[str, Any], now_ts: float) -> tuple[float, int]:
         now = _schedule_now(group, now_ts)
         days_in_month = calendar.monthrange(now.year, now.month)[1]
         layout = _month_layout(group, now.year, now.month)
-        covered = layout[-1][2] if layout else 0
-        return 0.0, max(0, days_in_month - covered)
+        # 覆盖天数 = 各段天数之和。不能再用「最后一段的结束日」：月中也能留空档了，
+        # 1–8 当班、9–14 空、15–24 当班这种表，末段结束日是 24，但实际覆盖 18 天，
+        # 按结束日算会得出「空档 7 天」的错误结果。重叠由保存时拦住，求和不会重复计。
+        covered = sum(end - start + 1 for _, start, end in layout)
+        return 0.0, max(0, days_in_month - min(covered, days_in_month))
     if not _is_timetable_group(group):
         return 0.0, 0
     used = 0

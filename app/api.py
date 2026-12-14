@@ -764,6 +764,10 @@ def _group_payload(
                 "position": member["position"],
                 "hours": member["hours"],
                 "days": member.get("days") or 0,
+                # 一月一轮的起止日（1–31）：界面直接读它渲染，不再自己按天数推算，
+                # 否则月中空档一出现，界面算出来的段和引擎排出来的表就对不上。
+                "start_day": member.get("start_day") or 0,
+                "end_day": member.get("end_day") or 0,
                 # 这一班在人眼里的写法：月模式「1–15 日」、一天一轮「08:00–20:00」，
                 # 空串只在数据缺时刻时出现，界面自己退回「N 小时」
                 "span_label": member_span_label(group, member, now_ts),

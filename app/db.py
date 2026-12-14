@@ -418,6 +418,11 @@ def _migrate(conn: sqlite3.Connection) -> None:
             "start_time": "TEXT NOT NULL DEFAULT ''",
             "end_time": "TEXT NOT NULL DEFAULT ''",
             "days": "INTEGER NOT NULL DEFAULT 0",
+            # 一月一轮的起止日（1–31，含首尾）：有了它，每段位置才是用户填出来的，
+            # 不再由「上一个的结束日 + 1」推出来 —— 这样月中也能留空档。
+            # 0 表示没填（一天一轮的成员、或迁移前的老月表）。
+            "start_day": "INTEGER NOT NULL DEFAULT 0",
+            "end_day": "INTEGER NOT NULL DEFAULT 0",
         },
         "balance_state": {
             "settle": "TEXT NOT NULL DEFAULT ''",
@@ -511,6 +516,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     )
 
     _migrate_day_slots(conn)
+    _migrate_month_days(conn)
 
 
 def _migrate_day_slots(conn: sqlite3.Connection) -> None:
@@ -559,6 +565,63 @@ def _migrate_day_slots(conn: sqlite3.Connection) -> None:
             )
             cursor = end
         # 排班表整张换了，轮换起点也得跟着重置，否则旧 run 的 slot 键对不上
+        conn.execute("UPDATE shift_groups SET anchor_at=? WHERE id=?", (int(time.time()), group_id))
+
+
+def _migrate_month_days(conn: sqlite3.Connection) -> None:
+    """一月一轮的组：把「只填了天数」的成员补成起止日。
+
+    以前月表只存 days，位置是从 1 号起按顺序累加推出来的，所以只能末尾留空档。
+    现在起止日是唯一的数据来源（days 退化成派生值 = 止日 - 起日 + 1），月中也能留空。
+    老组没有起止日，这里按原来的顺序铺一遍写进去 —— 和升级前引擎排出来的表完全一致，
+    升级后不会突然多出几天空档。
+
+    已经有起止日的组一个字节都不动；停用的成员不占日子（引擎会过滤），保持 0。
+    """
+    groups = conn.execute(
+        "SELECT id FROM shift_groups WHERE COALESCE(cycle, 'day') = 'month'"
+    ).fetchall()
+    for (group_id,) in groups:
+        rows = conn.execute(
+            "SELECT id, days, start_day, end_day FROM shift_members "
+            "WHERE group_id=? AND enabled=1 ORDER BY position",
+            (group_id,),
+        ).fetchall()
+        if not rows:
+            continue
+        # 每台都有起止日 = 已经迁过，整组跳过
+        if all(int(row["start_day"] or 0) > 0 and int(row["end_day"] or 0) > 0 for row in rows):
+            continue
+        # 只补「没有起止日」的行，已有段原样保留。
+        # 以前这里是「只要有一行缺就整组按 days 重铺」—— 用户特意留的月中空档
+        # （1–8 当班、9–14 停机、15–24 再当班）会被悄悄改成首尾相接的 1–8 / 9–18，
+        # 每天跑错机器还看不出来。补的位置接在已有段之后，不覆盖、不重叠。
+        pending = [
+            (int(row["id"]), max(0, int(row["days"] or 0)))
+            for row in rows
+            if not (int(row["start_day"] or 0) > 0 and int(row["end_day"] or 0) > 0)
+        ]
+        if pending and all(days <= 0 for _id, days in pending):
+            # 天数全空：按 31 天平摊（除不尽的余数给最后一位），和 repo 那条兜底一致。
+            # 不能一台给一天 —— 那等于升级后把老组整月砍成两天有人。
+            base = max(1, 31 // len(pending))
+            pending = [
+                (row_id, base if index < len(pending) - 1 else max(1, 31 - base * (len(pending) - 1)))
+                for index, (row_id, _days) in enumerate(pending)
+            ]
+        cursor = max((int(row["end_day"] or 0) for row in rows), default=0) + 1
+        for row_id, days in pending:
+            # 严格按自己的天数铺，铺不满 31 天剩下的就是空档 —— 和升级前
+            # 「_month_layout 用 days 顺序铺」的结果逐日一致，不多不少
+            start = cursor
+            end = min(start + max(1, days) - 1, 31)
+            end = max(end, start)
+            conn.execute(
+                "UPDATE shift_members SET start_day=?, end_day=?, days=? WHERE id=?",
+                (start, end, end - start + 1, row_id),
+            )
+            cursor = end + 1
+        # 排班表从「顺序推」变成「填出来的」，轮换起点跟着重置，避免旧 run 的 slot 对不上
         conn.execute("UPDATE shift_groups SET anchor_at=? WHERE id=?", (int(time.time()), group_id))
 
 

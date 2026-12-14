@@ -182,8 +182,11 @@ export type ShiftMember = {
   server_id: number
   position: number
   hours: number
-  /** 一月一轮：本月该成员连上多少天（0 = 没排上，历史超额数据才会出现） */
+  /** 一月一轮：本月该成员连上多少天（派生值 = 止日 - 起日 + 1） */
   days: number
+  /** 一月一轮：本月从几号上到几号（1–31，含首尾）。0 = 没排上 */
+  start_day: number
+  end_day: number
   /** 这一班怎么写：月模式「1–15 日」、时刻表「08:00–20:00」；空串＝按小时累加 */
   span_label: string
   enabled: boolean

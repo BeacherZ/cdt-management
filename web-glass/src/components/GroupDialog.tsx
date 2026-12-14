@@ -13,8 +13,9 @@ type Row = {
   /** 0 = 还没选实例 */
   server_id: number
   hours: number
-  /** 一月一轮用：本月连上多少天 */
-  days: number
+  /** 一月一轮用：本月从几号上到几号（含首尾）。0 = 还没填 */
+  start_day: number
+  end_day: number
   enabled: boolean
   slot_name: string
   start_time: string
@@ -35,7 +36,8 @@ function emptyRow(): Row {
     uid: nextUid(),
     server_id: 0,
     hours: 12,
-    days: 0,
+    start_day: 0,
+    end_day: 0,
     enabled: true,
     slot_name: '',
     start_time: '',
@@ -59,38 +61,57 @@ type MonthSpan = {
   filled: boolean
 }
 
-/** 一月一轮：把每行天数换算成「几号到几号」。
+/** 一月一轮：把每行填的起止日整理成「几号到几号」。
  *
- * 1 号起按顺序铺，最后一位一直排到月末（每月天数变了会自动伸缩）；
- * 前面各按自己填的天数，但会给后面每行留至少 1 天，避免把整月吃光。
+ * 位置就是用户填的起止日，不再从 1 号顺序累加 —— 所以段与段之间可以留空
+ * （1–8 当班、9–14 停机、15–24 再当班），月初、月中、月末都能空。
+ * 止日超过当月天数时截到月末（2 月填 30 号 → 28 号），整段落在月末之外的算没排上。
  *
  * 停用的成员不占日子：引擎的 active_members 会把他过滤掉，这里要是还给他排段，
  * 界面上写着「1–10 / 11–20 / 21–31」，实际跑起来是「1–10 / 11–31」，表里不一。
  */
 function monthSpans(rows: Row[], monthDays: number): MonthSpan[] {
-  const live = rows.filter((row) => row.enabled)
-  let cursor = 1
-  let liveIndex = 0
   return rows.map((row) => {
-    if (!row.enabled) {
+    if (!row.enabled || !row.start_day || !row.end_day) {
       return { startDay: 0, endDay: 0, span: 0, filled: false }
     }
-    const reserve = live.length - 1 - liveIndex
-    const remain = Math.max(monthDays - cursor + 1, 0)
-    const want = Math.max(0, Math.round(row.days || 0))
-    // 每行严格按填的天数排：排不满整月剩下的就是空档（全组停机）。
-    // 「平摊天数」会把整月分完，所以平摊出来的组永远不会空档。
-    const span = Math.min(want, Math.max(remain - reserve, 0))
-    const startDay = cursor
-    cursor += span
-    liveIndex += 1
+    const startDay = Math.max(1, Math.min(row.start_day, monthDays))
+    const endDay = Math.min(Math.max(row.end_day, startDay), monthDays)
+    if (row.start_day > monthDays) {
+      // 整段都在月末之外（2 月填 30–31）：这一段当月不生效
+      return { startDay: 0, endDay: 0, span: 0, filled: false }
+    }
     return {
       startDay,
-      endDay: span > 0 ? startDay + span - 1 : 0,
-      span,
-      filled: span > 0,
+      endDay,
+      span: endDay - startDay + 1,
+      filled: true,
     }
   })
+}
+
+/** 把已排的日子涂成一张月历，返回没被排到的连续区间（空档）。
+ *
+ *  以前只有末尾能空，一句「X–月末 空档」就够；现在月中也能空，空档可能有好几段
+ *  （9–14、25–31），必须按实际排班算，不能再用「总天数 - 已排」凑一个区间。
+ */
+function gapRanges(spans: MonthSpan[], monthDays: number): Array<[number, number]> {
+  const used = new Array(monthDays + 1).fill(false)
+  for (const span of spans) {
+    if (!span.filled) continue
+    for (let day = span.startDay; day <= span.endDay; day += 1) used[day] = true
+  }
+  const ranges: Array<[number, number]> = []
+  let begin = 0
+  for (let day = 1; day <= monthDays + 1; day += 1) {
+    const free = day <= monthDays && !used[day]
+    if (free && !begin) begin = day
+    if (!free && begin) {
+      ranges.push([begin, day - 1])
+      begin = 0
+    }
+  }
+  return ranges
 }
 
 /** 把「HH:MM 起始 + 时长小时」换算成「HH:MM 结束」；算到 24:00 归零成 00:00（表示到午夜） */
@@ -103,6 +124,35 @@ function slotDuration(start: string, end: string): number {
   let minutes = eh * 60 + em - (sh * 60 + sm)
   if (minutes <= 0) minutes += 24 * 60
   return Math.round((minutes / 60) * 2) / 2
+}
+
+/** 结束时刻的显示值：库里存 00:00 表示午夜，界面上写 24:00。
+ *
+ *  一天一轮是「当天 0–24 点」的一张表，结束写 00:00 会让人以为是当天 0 点结束；
+ *  卡片提示、页头说明都按 24:00 写，输入框也得能填 24:00 才对得上。
+ *  起始也是 00:00 时保持 00:00（0 点到 0 点 = 全天，写成 24:00 反而绕）。
+ */
+function endDisplay(start: string, end: string): string {
+  if (end === '00:00' && start !== '00:00') return '24:00'
+  return end
+}
+
+/** 手输时刻 → HH:MM。接受 24:00 / 2400 / 24 / 9:30；返回 null 表示格式不对。
+ *
+ *  原生 time 控件上限是 23:59，填不进 24:00，所以结束时刻用文本框自己解析。
+ */
+function normalizeClock(text: string): string | null {
+  const value = text.trim().replace('：', ':')
+  if (!value) return ''
+  const pair = value.match(/^(\d{1,2}):?(\d{2})$/)
+  const hourOnly = value.match(/^(\d{1,2})$/)
+  const hour = Number(pair ? pair[1] : hourOnly ? hourOnly[1] : NaN)
+  const minute = Number(pair ? pair[2] : 0)
+  if (Number.isNaN(hour) || Number.isNaN(minute)) return null
+  // 24:00 是「到午夜」的写法，只在整点成立；24:30 这种不存在
+  if (hour === 24 && minute === 0) return '24:00'
+  if (hour > 23 || minute > 59) return null
+  return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`
 }
 
 /** 把「距 0 点的分钟数」转成 HH:MM，1440 归零 */
@@ -155,7 +205,8 @@ export default function GroupDialog({
         uid: nextUid(),
         server_id: member.server_id,
         hours: member.hours,
-        days: member.days ?? 0,
+        start_day: member.start_day ?? 0,
+        end_day: member.end_day ?? 0,
         enabled: member.enabled,
         slot_name: member.slot_name ?? '',
         start_time: member.start_time ?? '',
@@ -181,20 +232,21 @@ export default function GroupDialog({
   const [dayDraft, setDayDraft] = useState<{ index: number; field: 'start' | 'end'; text: string } | null>(
     null,
   )
+  // 结束时刻正在手输时的原文：「24:00」敲到「24」时不能立刻当 24:00 提交，
+  // 否则光标一移动就跳回 00:00，后面的「:00」没法继续敲
+  const [timeDraft, setTimeDraft] = useState<{ index: number; text: string } | null>(null)
 
   const total = rows
     .filter((row) => row.enabled && row.server_id)
     .reduce((sum, row) => sum + (row.hours || 0), 0)
 
-  // 月模式每行的实际日期段：最后一位排到月末，前面按天数顺延（停用行不占日子）
+  // 月模式每行的实际日期段：直接取用户填的起止日（停用行不占日子）
   const spans = monthSpans(rows, monthDays)
   // 「最后一位」指最后一个启用的成员：停用的行不参与排班，止日不该锁在他身上
   const isLastRow = (index: number) => !rows.slice(index + 1).some((row) => row.enabled)
   // 「第一位」同理：停用行排在前面时，起日锁在第一个启用的成员身上
   const firstLive = (index: number) =>
     Boolean(rows[index]?.enabled) && !rows.slice(0, index).some((row) => row.enabled)
-  // 一个字都没填时不显示任何日期，避免看起来像已经分好了
-  const anyDayFilled = rows.some((row) => row.enabled && (row.days || 0) > 0)
 
   /** 切周期：只切模式，不替用户预填上半月/下半月，日期由他自己选 */
   function changeCycle(next: Cycle) {
@@ -206,17 +258,21 @@ export default function GroupDialog({
     return servers.find((server) => server.id === serverId)?.label ?? '（实例已删除）'
   }
 
-  /** 底部预览：把当月怎么分的直接写成日期段，月末伸缩和空档一眼可见 */
+  /** 底部预览：把当月怎么分的直接写成日期段，空档在哪几号一眼可见 */
   function monthPreview(): string {
     const parts = rows
       .map((row, index) => ({ row, span: spans[index] }))
       .filter((item) => item.span.span > 0 && item.row.server_id)
+      // 按起日排序：引擎的排班表也是按起日排的，行顺序可以随便拖，
+      // 但这句话得读成「几号到几号 → 几号到几号」，不能按拖动顺序跳着说
+      .sort((a, b) => a.span.startDay - b.span.startDay)
       .map((item) => `${item.span.startDay}–${item.span.endDay} 日 ${labelOf(item.row.server_id)}`)
     if (parts.length === 0) return '选好实例后，这里显示当月怎么分'
-    const used = spans.reduce((sum, span) => sum + (span?.span || 0), 0)
-    const gap = Math.max(0, monthDays - used)
-    // 排不满整月：说清楚哪几天没人上班、那几天全组停机
-    const gapText = gap > 0 ? `，${used + 1}–${monthDays} 日空档（全组停机）` : ''
+    // 空档可能有好几段（月初、月中、月末），按实际没排到的日子算出来再合并
+    const gaps = gapRanges(spans, monthDays)
+    const gapText = gaps.length
+      ? `，空档 ${gaps.map(([from, to]) => (from === to ? `${from} 日` : `${from}–${to} 日`)).join('、')}（全组停机）`
+      : ''
     // 换班时刻只影响「几点交接」，不改变日期段，所以放在句末一句带过
     return `本月 ${monthDays} 天：${parts.join(' ｜ ')}${gapText}，换班日 ${switchTime || '00:00'} 交班`
   }
@@ -236,6 +292,11 @@ export default function GroupDialog({
       0,
     )
     const gap = Math.max(0, 1440 - covered)
+    if (covered > 1440) {
+      // 超过 24 小时只可能是时段重叠：保存时会被拦下，这里先说清楚，
+      // 否则会掉进下面「没有空档」那句，看着像排得满满当当
+      return `一天排班 ${spanText(covered)}，超过 24 小时 —— 有班次重叠，保存会报错`
+    }
     if (gap > 0) return `一天排班 ${spanText(covered)}，空档 ${spanText(gap)}（全组停机）`
     return '一天排班 24 小时，没有空档'
   }
@@ -377,65 +438,61 @@ export default function GroupDialog({
     const live = rows.filter((row) => row.enabled)
     const spread = spreadDays(live.length, monthDays)
     let cursor = 0
+    let day = 1
     setRows((current) =>
       current.map((row) => {
-        if (!row.enabled) return { ...row, days: 0 }
-        const days = spread[cursor] ?? 0
+        if (!row.enabled) return { ...row, start_day: 0, end_day: 0 }
+        const span = spread[cursor] ?? 0
         cursor += 1
-        return { ...row, days }
+        const start = day
+        const end = Math.min(day + span - 1, monthDays)
+        day = end + 1
+        return { ...row, start_day: start, end_day: end }
       }),
     )
     setError('')
   }
 
-  /** 改月模式的止日：本行吃到这一天，后面各行的区间自动顺延 */
+  /** 改月模式的止日：只改本行，不动前后任何人 —— 段与段之间空出来的就是空档 */
   function setEndDay(index: number, value: number) {
     if (!rows[index]?.enabled) return
-    const start = spans[index].startDay || 1
-    // 后面还有几个启用的成员，就得给他留几天；停用的行不占位置
-    const reserve = rows.slice(index + 1).filter((row) => row.enabled).length
-    const max = Math.max(monthDays - reserve, start)
-    const day = Math.min(Math.max(Math.round(value) || start, start), max)
-    update(index, { days: day - start + 1 })
+    // 起日还没填时按 1 号起算，用户接着改起日就行；这样单填一个止日也能落地
+    const start = rows[index].start_day || 1
+    const day = Math.min(Math.max(Math.round(value) || start, start), monthDays)
+    update(index, { start_day: start, end_day: day })
   }
 
-  /** 改月模式的起始日：等价于让上一个启用的成员提前收工，本行的止日保持不动 */
+  /** 改月模式的起始日：同样只改本行。
+   *
+   *  以前这里是「让上一个成员提前收工」—— 改本行起日会连带改上一行止日，
+   *  于是永远首尾相接、月中排不出空档。现在位置各管各的，重叠交给保存时校验。
+   */
   function setStartDay(index: number, value: number) {
-    if (index <= 0 || !rows[index]?.enabled) return
-    const prevIndex = rows
-      .slice(0, index)
-      .map((row, i) => (row.enabled ? i : -1))
-      .filter((i) => i >= 0)
-      .pop()
-    if (prevIndex === undefined) return
-    const prev = spans[prevIndex]
-    const reserve = rows.slice(index + 1).filter((row) => row.enabled).length
-    // 本行当前吃到的止日：填了天数就是算出来的那天；没填就默认吃到月末前一位
-    const endDay = spans[index].filled ? spans[index].endDay : monthDays - reserve
-    const lower = prev.startDay + 1
-    const day = Math.min(Math.max(Math.round(value) || lower, lower), Math.max(endDay, lower))
-    setRows((current) =>
-      current.map((row, i) => {
-        if (i === prevIndex) return { ...row, days: day - prev.startDay }
-        if (i === index) return { ...row, days: endDay - day + 1 }
-        return row
-      }),
-    )
+    if (!rows[index]?.enabled) return
+    const end = rows[index].end_day || monthDays
+    const day = Math.min(Math.max(Math.round(value) || 1, 1), Math.max(end, 1))
+    update(index, { start_day: day, end_day: rows[index].end_day || day })
   }
 
-  /** 日期输入框显示值：正在输入时用草稿，否则用算出来的日期段 */
+  /** 日期输入框显示值：正在输入时用草稿，否则直接读这一行填的数 */
   function dayValue(index: number, field: 'start' | 'end'): string {
     if (dayDraft && dayDraft.index === index && dayDraft.field === field) return dayDraft.text
-    const span = spans[index]
-    if (!anyDayFilled || !span.filled) return ''
-    return String(field === 'start' ? span.startDay : span.endDay)
+    const row = rows[index]
+    const value = field === 'start' ? row.start_day : row.end_day
+    return value > 0 ? String(value) : ''
   }
 
   /** 边敲边生效：草稿留原文，实际排班按数字走 */
   function typeDay(index: number, field: 'start' | 'end', raw: string) {
     const text = raw.replace(/[^0-9]/g, '').slice(0, 2)
     setDayDraft({ index, field, text })
-    if (!text) return
+    if (!text) {
+      // 清空要真的清掉。只清草稿的话，框里看着是空的、保存时却还在用旧日期，
+      // 用户以为「这台这月没排」，实际它还在排班表上。置 0 之后预览会少这一段，
+      // 保存时也会照实提示「要填起止日」。
+      update(index, field === 'end' ? { end_day: 0 } : { start_day: 0 })
+      return
+    }
     if (field === 'end') setEndDay(index, Number(text))
     else setStartDay(index, Number(text))
   }
@@ -446,10 +503,53 @@ export default function GroupDialog({
       current.map((row, i) => {
         if (i !== index) return row
         const next = { ...row, ...patch }
+        // 库里统一存 00:00 表示午夜（引擎、事件、DDNS 都按这个约定），界面显示 24:00
+        if (next.end_time === '24:00') next.end_time = '00:00'
+        if (next.start_time === '24:00') next.start_time = '00:00'
         next.hours = slotDuration(next.start_time, next.end_time)
         return next
       }),
     )
+  }
+
+  /** 结束时刻框的显示值：手输中用原文，否则把 00:00 显示成 24:00 */
+  function clockText(index: number): string {
+    if (timeDraft && timeDraft.index === index) return timeDraft.text
+    const row = rows[index]
+    return endDisplay(row.start_time, row.end_time)
+  }
+
+  /** 结束时刻边输边解析：能解析成完整时刻就立刻写回，不必等失焦。
+   *
+   *  只靠 onBlur 提交的话，用户输完「24:00」直接点保存，草稿还没落地，
+   *  存进去的还是旧值 —— 而「能不能填 24:00」正是这次要解决的。
+   *
+   *  输满（4 位数字或带冒号的 HH:MM）就交回受控值，显示规范化后的写法：
+   *  敲「2400」立刻变成「24:00」，而不是留一串裸数字在框里。
+   *  只敲了「2」「24」这类半截输入时保留草稿，否则光标一停就被改写成 02:00。
+   */
+  function typeClock(index: number, raw: string) {
+    const parsed = normalizeClock(raw)
+    const digits = raw.replace(/[^0-9]/g, '')
+    const complete = digits.length >= 4 || /^\d{1,2}:\d{2}$/.test(raw.trim())
+    if (parsed) updateTime(index, { end_time: parsed })
+    if (parsed && complete) {
+      setTimeDraft(null)
+      return
+    }
+    setTimeDraft({ index, text: raw })
+  }
+
+  /** 结束时刻失焦：把草稿规范化（「9」→「09:00」），解析不了就退回原值 */
+  function commitClock(index: number) {
+    if (!timeDraft || timeDraft.index !== index) {
+      setTimeDraft(null)
+      return
+    }
+    const parsed = normalizeClock(timeDraft.text)
+    setTimeDraft(null)
+    if (parsed === null) return
+    updateTime(index, { end_time: parsed })
   }
 
 
@@ -481,12 +581,24 @@ export default function GroupDialog({
       return
     }
     if (cycle === 'month') {
-      // 一月一轮按日期排：允许排不满整月（剩下的是空档，全组停机），
-      // 但第一位必须有日子，否则整组都没人上班 —— 那多半是天数填漏了。
-      const firstLiveIndex = rows.findIndex((row) => row.enabled)
-      if (firstLiveIndex >= 0 && spans[firstLiveIndex].span < 1) {
-        setError('第一位还没排到日期，先填一下天数或点「平摊天数」')
+      // 一月一轮：每台启用的成员都要有起止日，成对才算数。位置各管各的，
+      // 中间空出来的日子就是空档（全组停机），所以不再要求首尾相接。
+      const live = rows.filter((row) => row.enabled)
+      const missing = live.filter((row) => !row.start_day || !row.end_day)
+      if (missing.length > 0) {
+        setError('每台启用的成员都要填起止日（想整月铺满就点「平摊天数」）')
         return
+      }
+      // 重叠：同一天排两台，引擎只能随机挑一台，用户却以为两台都在跑
+      const ordered = [...live].sort((a, b) => a.start_day - b.start_day)
+      for (let i = 1; i < ordered.length; i += 1) {
+        if (ordered[i].start_day <= ordered[i - 1].end_day) {
+          setError(
+            `「${ordered[i - 1].start_day}–${ordered[i - 1].end_day} 日」和 ` +
+              `「${ordered[i].start_day}–${ordered[i].end_day} 日」有重叠，同一天只能排一台`,
+          )
+          return
+        }
       }
     } else if (total <= 0) {
       setError('先给每台填好起止时刻（或点「平摊工时」）')
@@ -518,11 +630,13 @@ export default function GroupDialog({
           cycle,
           switch_time: cycle === 'month' ? switchTime || '00:00' : '00:00',
           ddns_record: record,
-          members: rows.map((row, index) => ({
+          members: rows.map((row) => ({
             server_id: row.server_id,
             hours: row.hours,
-            // 月模式提交界面上实际显示的日期段，所见即所存
-            days: cycle === 'month' ? spans[index].span : 0,
+            // 月模式提交起止日：位置就是用户填的那几天，不再由天数推算，
+            // 所以月中空档才存得住、读回来还是原样
+            start_day: cycle === 'month' ? row.start_day : 0,
+            end_day: cycle === 'month' ? row.end_day : 0,
             enabled: row.enabled,
             slot_name: row.slot_name,
             start_time: cycle === 'month' ? '' : row.start_time,
@@ -598,7 +712,7 @@ export default function GroupDialog({
         />
         <div className="hint">
           {cycle === 'month'
-            ? '周期 1 个月：组员按天轮换，1 号由第 1 位开始，最后一位排到月末。'
+            ? '周期 1 个月：组员按天轮换，每台各填自己的当班起止日；中间没排到的日子就是空档，那几天全组停机。'
             : '周期 1 天：组员在当天 0–24 点里轮换，没排到的时段是空档。'}
         </div>
       </div>
@@ -668,12 +782,17 @@ export default function GroupDialog({
                       title="起始时刻"
                     />
                     <span className="member-time-sep">–</span>
+                    {/* 结束时刻用文本框：原生 time 控件上限 23:59，填不进 24:00，
+                        而一天一轮的表就是 0–24 点，卡片提示也写 24:00 */}
                     <input
                       className="input"
-                      type="time"
-                      value={row.end_time}
-                      onChange={(event) => updateTime(index, { end_time: event.target.value })}
-                      title="结束时刻（到午夜选 00:00）"
+                      type="text"
+                      inputMode="numeric"
+                      value={clockText(index)}
+                      placeholder="24:00"
+                      title="结束时刻：可填 24:00 表示到午夜，也可用 00:00"
+                      onChange={(event) => typeClock(index, event.target.value)}
+                      onBlur={() => commitClock(index)}
                     />
                   </div>
                   {/* 工时是派生值：改起止时刻就跟着变，不让人手填一个和时刻对不上的数 */}
@@ -689,11 +808,11 @@ export default function GroupDialog({
                     inputMode="numeric"
                     value={dayValue(index, 'start')}
                     placeholder={firstLive(index) ? '1' : ''}
-                    readOnly={firstLive(index) || !row.enabled}
+                    readOnly={!row.enabled}
                     title={
-                      firstLive(index)
-                        ? '每月从 1 号起算'
-                        : '起始日：改了等于让上一个成员提前收工'
+                      !row.enabled
+                        ? '这个成员已停用，本月不排班'
+                        : '起始日：只改这一行，前面空出来的日子就是空档（全组停机）'
                     }
                     onChange={(event) => typeDay(index, 'start', event.target.value)}
                     onBlur={() => setDayDraft(null)}
@@ -709,9 +828,7 @@ export default function GroupDialog({
                     title={
                       !row.enabled
                         ? '这个成员已停用，本月不排班'
-                        : isLastRow(index)
-                          ? `最后一位填到哪天上到哪天；填到 ${monthDays} 号就排满整月，留空则是空档（全组停机）`
-                          : '结束日：本行上到这一天，后面的行顺延'
+                        : `结束日：只改这一行；填到 ${monthDays} 号就是上到月末，后面没排的就是空档`
                     }
                     onChange={(event) => typeDay(index, 'end', event.target.value)}
                     onBlur={() => setDayDraft(null)}
@@ -754,7 +871,7 @@ export default function GroupDialog({
         </div>
         <div className="hint">
           {cycle === 'month'
-            ? '从 1 号起按日期依次轮换，不看小时边界；排不满整月的部分是空档，那几天全组停机（想铺满就点「平摊天数」）。2 月只有 28/29 天时，填超的止日会自动截到月末。交班时先给下一位开机，确认运行后才把上一位节省停机。'
+            ? '从 1 号起按日期轮换，不看小时边界。每台各填自己的起止日，段与段之间空出来的日子就是空档，那几天全组停机（想铺满整月就点「平摊天数」）。2 月只有 28/29 天时，填超的止日会自动截到月末。交班时先给下一位开机，确认运行后才把上一位节省停机。'
             : '一天一轮就是当天 0–24 点的一张排班表：每台填「班次名称 + 起止时刻」，小时数由时刻算出来。没排到的时段是空档，那段时间全组停机（想铺满就点「平摊工时」）。交接同样先开下一位、确认运行后才停上一位。'}
         </div>
       </div>

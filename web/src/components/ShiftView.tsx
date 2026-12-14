@@ -59,6 +59,31 @@ function dayTimeline(members: ShiftMember[]) {
   return segments
 }
 
+/** 一月一轮的时间轴：整条 = 当月天数，每台占自己那几天，没排到的日子画斜纹。
+ *
+ *  以前按「天数」首尾相接画，空档只能堆在条尾；现在起止日各管各的，月中也能空
+ *  （9–14 号停机），必须按日历铺开才画得出来 —— 和一天一轮的 dayTimeline 同一套思路。
+ */
+function monthTimeline(members: ShiftMember[], monthDays: number) {
+  const owner: Array<ShiftMember | null> = new Array(monthDays + 1).fill(null)
+  members
+    .filter((member) => member.enabled)
+    .forEach((member) => {
+      const start = Math.max(1, member.start_day || 0)
+      const end = Math.min(member.end_day || 0, monthDays)
+      for (let day = start; day <= end; day += 1) owner[day] = member
+    })
+  const segments: Array<{ member: ShiftMember | null; from: number; to: number }> = []
+  let begin = 1
+  for (let day = 2; day <= monthDays + 1; day += 1) {
+    if (day === monthDays + 1 || owner[day] !== owner[begin]) {
+      segments.push({ member: owner[begin], from: begin, to: day - 1 })
+      begin = day
+    }
+  }
+  return segments
+}
+
 function countdown(target: number, now: number): string {
   const diff = Math.max(0, target - now)
   const hours = Math.floor(diff / 3600)
@@ -169,8 +194,12 @@ export default function ShiftView({
                   <div className="group-actions">
                     <button
                       className="btn sm switch-btn"
-                      title="立即换到下一台：拉起下一台、停掉当前当班、同步 DDNS"
-                      disabled={busyId === group.id}
+                      title={
+                        group.gap
+                          ? '空档期全组停机，没有可换的当班'
+                          : '立即换到下一台：拉起下一台、停掉当前当班、同步 DDNS'
+                      }
+                      disabled={busyId === group.id || group.gap}
                       onClick={() => onSwitch(group)}
                     >
                       {busyId === group.id ? (
@@ -193,31 +222,22 @@ export default function ShiftView({
                   </div>
                 </div>
 
-                {/* 时间轴：一天一轮按 0–24 点真实时钟铺开，一月一轮按天数占宽；
-                    没排到的时段画成斜纹空档 */}
+                {/* 时间轴：一天一轮按 0–24 点真实时钟铺开，一月一轮按当月日历铺开；
+                    没排到的时段 / 日子画成斜纹空档 */}
                 <div className="timeline" style={{ marginTop: 14 }}>
                   {monthCycle ? (
-                    <>
-                      {group.members
-                        .filter((member) => member.enabled)
-                        .map((member) => (
-                          <div
-                            key={member.id}
-                            className={`timeline-seg${member.is_duty ? ' duty' : ''}`}
-                            style={{ flexGrow: member.days || 1 }}
-                            title={`${member.server?.label ?? '?'} · ${
-                              member.span_label || `${member.days} 天`
-                            }`}
-                          />
-                        ))}
-                      {gapUnits > 0 && (
-                        <div
-                          className="timeline-seg is-gap"
-                          style={{ flexGrow: gapUnits }}
-                          title={`空档 ${gapText}，全组停机`}
-                        />
-                      )}
-                    </>
+                    monthTimeline(group.members, monthDays).map((segment, index) => (
+                      <div
+                        key={`${segment.from}-${index}`}
+                        className={`timeline-seg${segment.member ? (segment.member.is_duty ? ' duty' : '') : ' is-gap'}`}
+                        style={{ flexGrow: segment.to - segment.from + 1 }}
+                        title={
+                          segment.member
+                            ? `${segment.member.server?.label ?? '?'} · ${segment.from}–${segment.to} 日`
+                            : `空档 ${segment.from}–${segment.to} 日，全组停机`
+                        }
+                      />
+                    ))
                   ) : (
                     dayTimeline(group.members).map((segment, index) => (
                       <div

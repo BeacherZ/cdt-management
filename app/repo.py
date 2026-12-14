@@ -968,7 +968,7 @@ def get_group(group_id: int) -> dict[str, Any] | None:
 def list_members(group_id: int) -> list[dict[str, Any]]:
     rows = db.query(
         "SELECT m.id, m.group_id, m.server_id, m.position, m.hours, m.enabled, "
-        "m.slot_name, m.start_time, m.end_time, m.days, "
+        "m.slot_name, m.start_time, m.end_time, m.days, m.start_day, m.end_day, "
         "s.label, s.instance_id, s.region_id, s.site, s.instance_status, s.stop_mode, s.stopped_mode, "
         "s.public_ip, s.traffic_used, s.quota_gb, s.threshold_gb, s.status_checked_at "
         "FROM shift_members m LEFT JOIN servers s ON s.id=m.server_id "
@@ -1111,8 +1111,10 @@ def upsert_group(payload: dict[str, Any]) -> int:
         seen.add(server_id)
         hours = float(item.get("hours") or 0)
         days = int(item.get("days") or 0)
+        start_day = int(item.get("start_day") or 0)
+        end_day = int(item.get("end_day") or 0)
         # 一天一轮的工时由起止时刻算出来（见下面的 _fill_day_slots），
-        # 客户端传什么都不作数；一月一轮按天数排，工时只是给界面看的估计值。
+        # 客户端传什么都不作数；一月一轮按起止日排，工时只是给界面看的估计值。
         if month_cycle and days < 0:
             raise ValueError("每台的天数不能是负数")
         slot_name = str(item.get("slot_name") or "").strip()
@@ -1135,6 +1137,8 @@ def upsert_group(payload: dict[str, Any]) -> int:
                 "position": index,
                 "hours": hours,
                 "days": days,
+                "start_day": start_day,
+                "end_day": end_day,
                 "enabled": 1 if item.get("enabled", True) else 0,
                 "slot_name": slot_name,
                 "start_time": start_time,
@@ -1145,8 +1149,11 @@ def upsert_group(payload: dict[str, Any]) -> int:
     if len(members) < 2:
         raise ValueError("换班组至少需要两台服务器")
     if month_cycle:
-        # 一个月最多 31 天：合计超过就一定有人整月不上班，保存时就拦住。
-        # 天数全空时按 31 天平摊（除不尽的余数给最后一位），由这里补成具体值。
+        # 一月一轮：位置由起止日决定，所以月中也能留空档（1–8 当班、9–14 停机、
+        # 15–24 再当班）。两种写法都收：
+        #   - 新写法：每台给 start_day / end_day
+        #   - 老写法：只给 days，按 position 顺序从 1 号铺（脚本、老客户端）
+        # 混填（有的给起止日、有的只给天数）直接报错，不猜用户想要哪一种。
         #
         # 只算启用的成员：停用的成员引擎根本不会给他排日子（active_members 会过滤），
         # 让他的天数参与校验，就会出现「界面上算出来 1–10 / 11–20 / 21–31，实际只排了
@@ -1154,18 +1161,52 @@ def upsert_group(payload: dict[str, Any]) -> int:
         for member in members:
             if not member["enabled"]:
                 member["days"] = 0
+                member["start_day"] = 0
+                member["end_day"] = 0
         live = [m for m in members if m["enabled"]]
-        if any(m["days"] > 0 for m in live) and any(m["days"] <= 0 for m in live):
-            raise ValueError("一月一轮的组，每台启用的成员都要填天数")
-        if live and all(m["days"] <= 0 for m in live):
-            base = max(1, 31 // len(live))
-            for index, member in enumerate(live):
-                member["days"] = base if index < len(live) - 1 else max(1, 31 - base * (len(live) - 1))
-        total_days = sum(m["days"] for m in live)
-        if total_days > 31:
-            raise ValueError(f"合计 {total_days} 天，超过一个月最多 31 天")
-        if total_days <= 0:
-            raise ValueError("至少需要一台启用的成员，且天数大于 0")
+        if not live:
+            raise ValueError("至少需要一台启用的成员")
+        explicit = [m for m in live if m["start_day"] > 0 or m["end_day"] > 0]
+        if explicit and len(explicit) != len(live):
+            raise ValueError("每台启用的成员都要填起止日，不能有的填、有的空")
+        if explicit:
+            for member in live:
+                start, end = member["start_day"], member["end_day"]
+                if not (1 <= start <= 31 and 1 <= end <= 31):
+                    raise ValueError(f"「{start}–{end}」超出 1–31 的范围")
+                if end < start:
+                    raise ValueError(f"「{start}–{end}」止日不能早于起日")
+                # 天数退化成派生值，库和引擎只认起止日
+                member["days"] = end - start + 1
+            # 按起日排序后逐段查重叠：同一天排两台，引擎只能随机挑一台，
+            # 用户却以为两台都在跑，这种表必须保存前就拦住。
+            ordered = sorted(live, key=lambda m: (m["start_day"], m["end_day"]))
+            for prev, cur in zip(ordered, ordered[1:]):
+                if cur["start_day"] <= prev["end_day"]:
+                    raise ValueError(
+                        f"「{prev['start_day']}–{prev['end_day']} 日」和 "
+                        f"「{cur['start_day']}–{cur['end_day']} 日」有重叠，同一天只能排一台"
+                    )
+        else:
+            # 老写法：按顺序从 1 号铺。天数全空时按 31 天平摊（除不尽的余数给最后一位）。
+            if any(m["days"] > 0 for m in live) and any(m["days"] <= 0 for m in live):
+                raise ValueError("一月一轮的组，每台启用的成员都要填天数")
+            if all(m["days"] <= 0 for m in live):
+                base = max(1, 31 // len(live))
+                for index, member in enumerate(live):
+                    member["days"] = (
+                        base if index < len(live) - 1 else max(1, 31 - base * (len(live) - 1))
+                    )
+            total_days = sum(m["days"] for m in live)
+            if total_days > 31:
+                raise ValueError(f"合计 {total_days} 天，超过一个月最多 31 天")
+            cursor = 1
+            for member in live:
+                start = cursor
+                end = max(start, min(start + max(1, member["days"]) - 1, 31))
+                member["start_day"], member["end_day"] = start, end
+                member["days"] = end - start + 1
+                cursor = end + 1
     else:
         # 一天一轮只有「当天 0–24 点的一张排班表」这一种形态：工时是时刻算出来的，
         # 不再有跨天累加的周期。老写法只发 hours 不发时刻的，按比例铺满 24 小时补上。
@@ -1185,7 +1226,8 @@ def upsert_group(payload: dict[str, Any]) -> int:
                 raise ValueError("换班组不存在")
             # 成员构成变了就重置轮换起点，避免时序错乱
             old = conn.execute(
-                "SELECT server_id, hours, days, slot_name, start_time, end_time "
+                "SELECT server_id, hours, days, slot_name, start_time, end_time, "
+                "start_day, end_day "
                 "FROM shift_members WHERE group_id=? ORDER BY position",
                 (group_id,),
             ).fetchall()
@@ -1202,6 +1244,8 @@ def upsert_group(payload: dict[str, Any]) -> int:
                     row["slot_name"],
                     row["start_time"],
                     row["end_time"],
+                    row["start_day"],
+                    row["end_day"],
                 )
                 for row in old
             ]
@@ -1213,6 +1257,8 @@ def upsert_group(payload: dict[str, Any]) -> int:
                     m["slot_name"],
                     m["start_time"],
                     m["end_time"],
+                    m["start_day"],
+                    m["end_day"],
                 )
                 for m in members
             ]
@@ -1263,7 +1309,8 @@ def upsert_group(payload: dict[str, Any]) -> int:
         for member in members:
             conn.execute(
                 "INSERT INTO shift_members(group_id, server_id, position, hours, enabled, "
-                "slot_name, start_time, end_time, days) VALUES(?,?,?,?,?,?,?,?,?)",
+                "slot_name, start_time, end_time, days, start_day, end_day) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     group_id,
                     member["server_id"],
@@ -1274,6 +1321,8 @@ def upsert_group(payload: dict[str, Any]) -> int:
                     member["start_time"],
                     member["end_time"],
                     member["days"],
+                    member["start_day"],
+                    member["end_day"],
                 ),
             )
         conn.execute("COMMIT")
