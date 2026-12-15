@@ -1,6 +1,6 @@
 # 致谢与来源说明
 
-联合换班，流量均衡，DDNS，流量探针等CDT相关功能为本项目原创，引用功能代码请保留上游说明。
+单机保活、联合换班、流量均衡、DDNS、流量探针等功能为本项目自主研发，引用代码请保留版权与许可（MIT）。
 
 安装脚本骨架复用自本人另一项目 [dailycheckin-plus](https://github.com/BeacherZ/dailycheckin-plus)（MIT 许可）。
 
