@@ -206,8 +206,12 @@ export type ShiftGroup = {
   failover_enabled: boolean
   /** 排班周期：day = 一天一轮（按小时 / 固定时刻），month = 一月一轮（按天） */
   cycle: 'day' | 'month'
-  /** 一月一轮的换班时刻（HH:MM），一天一轮固定为 00:00 */
+  /** 一月一轮的换班时刻（HH:MM），一天一轮固定为 00:00；运行窗口上线后废弃，仅兼容老数据 */
   switch_time: string
+  /** 一月一轮的组级运行窗口（HH:MM）：每天从 window_start 开机到 window_end 停机。
+   *  00:00/00:00 = 全天；终点早于起点 = 跨午夜（09:00–次日 01:00），月末自然溢出次月。 */
+  window_start: string
+  window_end: string
   ddns_record: string
   anchor_at: number
   cycle_hours: number

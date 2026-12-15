@@ -273,14 +273,21 @@ class TimetableCoverage(_Base):
         payload = self._payload((self.a, "00:00", "08:00"), (self.b, "08:00", "16:00"))
         api._validate_group_timetable(payload)  # noqa: SLF001
     
-    def test_cross_day_rejected(self):
-        # 排班按一天 0–24 点分：18:00–06:00 这种写法一律拒绝，
-        # 否则面板、通知、引擎三处对「结束 06:00」的理解会不一致
-        payload = self._payload((self.a, "18:00", "06:00"), (self.b, "06:00", "18:00"))
+    def test_cross_day_last_accepted(self):
+        # 只有「最后一位」（起得最晚的那段）允许跨午夜溢出到次日凌晨
+        # 这里 b 18:00–06:00 起得最晚，是最后一位，可以跨天。
+        payload = self._payload((self.a, "06:00", "18:00"), (self.b, "18:00", "06:00"))
+        api._validate_group_timetable(payload)  # noqa: SLF001  不抛异常即通过
+
+    def test_cross_day_nonlast_rejected(self):
+        # 中间成员跨午夜仍拒绝：会把当天 0–24 点切成两段隔天的区间，
+        # 面板、通知、引擎三处含义对不上。a 18:00–06:00 起得不是最晚，必须拦。
+        payload = self._payload(
+            (self.a, "18:00", "06:00"), (self.b, "06:00", "18:00"), (self.c, "20:00", "22:00")
+        )
         with self.assertRaises(ValueError) as ctx:
             api._validate_group_timetable(payload)  # noqa: SLF001
-        self.assertIn("结束时刻早于开始时刻", str(ctx.exception))
-        self.assertIn("24:00", str(ctx.exception))
+        self.assertIn("只有当天最后一班可以跨午夜", str(ctx.exception))
 
     def test_exact_coverage_accepted(self):
         for slots in (

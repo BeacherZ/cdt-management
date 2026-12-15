@@ -178,7 +178,9 @@ class MonthGap(_Base):
         key_a = shift._gap_slot_key(group, _ts(2026, 10, 16, 1))  # noqa: SLF001
         key_b = shift._gap_slot_key(group, _ts(2026, 10, 28, 23))  # noqa: SLF001
         self.assertEqual(key_a, key_b)
-        self.assertEqual(int(key_a), int(_ts(2026, 10, 16)))
+        # 去重键 = 空档结束时刻（下一个有当班的窗口起点）。16–31 号整段空档，
+        # 后面最近的一段是下月 1 号 0 点。
+        self.assertEqual(int(key_a), int(_ts(2026, 11, 1)))
 
     def test_month_state_label_is_gap(self):
         group = self._month_group([10, 5])

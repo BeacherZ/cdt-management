@@ -3,6 +3,7 @@ import { HeartPulse, TriangleAlert } from 'lucide-react'
 import { post } from '../api'
 import type { Keepalive, Server } from '../types'
 import { Modal, Segmented, Switch } from './ui'
+import TimeField from './TimeField'
 
 type Props = {
   /** 新建时必传：从实例卡片「加入保活」或选机器之后进来 */
@@ -18,8 +19,14 @@ const MODE_OPTIONS: { value: 'all' | 'custom'; label: string }[] = [
   { value: 'custom', label: '指定' },
 ]
 
+/** 结束时刻的显示值：库里存 00:00 表示午夜，界面上写 24:00（和联合换班一致）。 */
+function endDisplay(start: string, end: string): string {
+  if (end === '00:00' && start) return '24:00'
+  return end
+}
+
 /**
- * 单机保活设置页：开关 + 可选运行时段 / 运行日期。
+ * 单机保活设置页：开关 + 可选运行窗口 / 运行日期。
  *
  * 版式套用联合换班设置页（.field / .hint / .segmented），两个维度各用一个
  * 「不限 / 指定」切换：没设过窗口的人看到的是两个「不限」，不会被空输入框
@@ -51,12 +58,12 @@ export default function KeepaliveDialog({ server, item, onClose, onSaved }: Prop
     let end_time = ''
     if (timeMode === 'custom') {
       if (!startTime || !endTime) {
-        setError('运行时段要填完整的起止时刻，或者切回「不限」')
+        setError('运行窗口要填完整的起止时刻，或者切回「不限」')
         return
       }
-      // 允许跨天：结束早于开始 = 跨天到次日；起止相同 = 全天（等于不限，界面已提示）
-      start_time = startTime
-      end_time = endTime
+      // 24:00 是「到午夜」的自然写法，库里和接口只认 00:00；终点早于起点表示跨午夜
+      start_time = startTime === '24:00' ? '00:00' : startTime
+      end_time = endTime === '24:00' ? '00:00' : endTime
     }
 
     let start_day = 0
@@ -142,36 +149,33 @@ export default function KeepaliveDialog({ server, item, onClose, onSaved }: Prop
       />
 
       <div className="field">
-        <label>运行时段</label>
+        <label>运行窗口</label>
         <Segmented value={timeMode} options={MODE_OPTIONS} onChange={setTimeMode} />
         {timeMode === 'custom' && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
-            <input
-              className="input"
-              type="time"
-              style={{ flex: '1 1 0', width: 'auto' }}
+          <div className="member-times" style={{ marginTop: 6 }}>
+            <TimeField
               value={startTime}
-              onChange={(event) => setStartTime(event.target.value)}
-              title="开始时刻"
+              onChange={setStartTime}
+              title="开始时刻：可直接输入，也可点右侧时钟选择"
+              ariaLabel="运行窗口起点"
             />
             <span className="member-time-sep">–</span>
-            <input
-              className="input"
-              type="time"
-              style={{ flex: '1 1 0', width: 'auto' }}
+            <TimeField
               value={endTime}
-              onChange={(event) => setEndTime(event.target.value)}
-              title="结束时刻"
+              display={endDisplay(startTime, endTime)}
+              onChange={setEndTime}
+              title="结束时刻：可填 24:00 或 2400 表示到午夜，也可点右侧时钟选择"
+              ariaLabel="运行窗口终点"
             />
           </div>
         )}
-        {timeMode === 'custom' && startTime && endTime && startTime === endTime && (
+        {timeMode === 'custom' && startTime === '00:00' && (endTime === '00:00' || endTime === '24:00') && (
           <div className="auth-error">
             <TriangleAlert size={14} />
-            起止时刻相同等于全天运行，与「不限」没有区别
+            起止覆盖全天（00:00–24:00），与「不限」没有区别
           </div>
         )}
-        <div className="hint">结束早于开始表示跨天到次日；00:00 表示 24:00；起止相同等于全天。</div>
+        <div className="hint">结束早于开始即跨午夜，00:00–24:00 为全天。</div>
       </div>
 
       <div className="field">

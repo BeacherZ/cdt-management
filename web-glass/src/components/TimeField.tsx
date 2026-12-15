@@ -79,6 +79,8 @@ export default function TimeField({ value, display, onChange, title, ariaLabel }
   /** 每敲一键 +1：值可能没变（比如从 00:00 再敲 0），但光标一定要重新落一次 */
   const [caretTick, setCaretTick] = useState(0)
   const pendingCaret = useRef<[number, number] | null>(null)
+  /** 空值点进去时 seed 了一个 00:00 占位草稿：blur 时若用户没真输入，就恢复成空 */
+  const seeded = useRef(false)
   const text = draft ?? display ?? value
 
   useLayoutEffect(() => {
@@ -102,10 +104,23 @@ export default function TimeField({ value, display, onChange, title, ariaLabel }
         type="text"
         inputMode="numeric"
         value={text}
+        placeholder="--:--"
         title={title}
         aria-label={ariaLabel}
-        onFocus={(event) => event.currentTarget.setSelectionRange(...HOUR)}
+        onFocus={(event) => {
+          // 空值点进去：seed 一个 00:00 占位草稿，好让小时段 [0,2] 能被真正选中
+          // （受控 input 在 value 为空时 setSelectionRange 会被夹到 0，选不中「小时」）。
+          if (!text) {
+            setDraft('00:00')
+            seeded.current = true
+            pendingCaret.current = HOUR
+            setCaretTick((tick) => tick + 1)
+            return
+          }
+          event.currentTarget.setSelectionRange(...HOUR)
+        }}
         onClick={(event) => {
+          if (!text) return
           // 点左半边选小时、右半边选分钟，和原生 time 控件的手感一致
           const rect = event.currentTarget.getBoundingClientRect()
           const offset = event.clientX - rect.left
@@ -114,6 +129,7 @@ export default function TimeField({ value, display, onChange, title, ariaLabel }
         }}
         onKeyDown={(event) => {
           if (event.key === 'Enter') {
+            seeded.current = false
             commit(text)
             setDraft(null)
             event.currentTarget.blur()
@@ -121,6 +137,7 @@ export default function TimeField({ value, display, onChange, title, ariaLabel }
           }
           if (!/^\d$/.test(event.key)) return
           event.preventDefault()
+          seeded.current = false
           const el = event.currentTarget
           const next = typeDigit(text, el.selectionStart ?? 0, el.selectionEnd ?? 0, event.key)
           setDraft(next.value)
@@ -130,10 +147,17 @@ export default function TimeField({ value, display, onChange, title, ariaLabel }
         }}
         onChange={(event) => {
           // 粘贴 / 输入法走这里：照原文收着，能解析就立刻生效
+          seeded.current = false
           setDraft(event.target.value)
           commit(event.target.value)
         }}
         onBlur={() => {
+          // 只是点了一下空框、没真敲数字：清掉 seed 的 00:00，恢复成「未填」
+          if (seeded.current) {
+            seeded.current = false
+            setDraft(null)
+            return
+          }
           const parsed = parseClock(text)
           setDraft(null)
           if (parsed !== null) onChange(parsed)

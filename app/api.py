@@ -497,17 +497,20 @@ def _validate_timetable_coverage(members: list[dict[str, Any]]) -> None:
         for m in members
     ]
 
+    # 「最后一位」= 起得最晚的那段（start 最大），只有它允许跨午夜溢出到次日凌晨
+    last_index = max(range(len(spans)), key=lambda i: spans[i][0])
+
     owner = [-1] * 1440
     for index, (start, end) in enumerate(spans):
         if start == end:
             raise ValueError(f"「{texts[index][0]}」的起止时刻不能相同")
-        # 排班表就是一天 0–24 点之内切分，不支持跨天：结束 00:00 是「到午夜」，
-        # 其余「结束早于开始」的写法（18:00–06:00）一律拒绝，免得同一份配置
-        # 在面板、通知、引擎三处含义不一致。
-        if end < start and end != 0:
+        # 排班表就是一天 0–24 点之内切分，只有「最后一位」可以跨午夜溢出几小时到
+        # 次日凌晨（22:00–02:00）。中间的成员跨天会把当天 0–24 点切成两段隔天的区间，
+        # 面板、通知、引擎三处含义对不上，所以仍拒绝。结束 00:00 是「到午夜」，不算跨天。
+        if end < start and end != 0 and index != last_index:
             raise ValueError(
                 f"「{texts[index][0]}」{texts[index][1]}–{texts[index][2]} 的结束时刻早于"
-                "开始时刻；排班按一天 0–24 点分，到午夜请把结束填成 24:00"
+                "开始时刻；只有当天最后一班可以跨午夜，到午夜请把结束填成 24:00"
             )
         ranges = [(start, 1440), (0, end)] if end < start else [(start, end)]
         for lo, hi in ranges:
@@ -792,8 +795,11 @@ def _group_payload(
         "enabled": bool(group.get("enabled")),
         "failover_enabled": bool(group.get("failover_enabled")),
         "cycle": str(group.get("cycle") or "day"),
-        # 一月一轮的换班时刻；一天一轮的组固定是 00:00（前端据此决定显不显示输入框）
+        # 一月一轮的换班时刻（兼容老数据）；运行窗口上线后前端改读 window_start/end
         "switch_time": str(group.get("switch_time") or "00:00"),
+        # 组级运行窗口（一月一轮）：每天开机时段，00:00/00:00 = 全天，终点早于起点 = 跨午夜
+        "window_start": str(group.get("window_start") or "00:00"),
+        "window_end": str(group.get("window_end") or "00:00"),
         # 绑定关系在 DNS 页维护，这里只是读出来显示（可能有多条，顿号连接）
         "ddns_record": "、".join((books or {}).get("groups", {}).get(int(group["id"]), [])),
         "anchor_at": group.get("anchor_at") or 0,

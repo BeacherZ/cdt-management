@@ -23,6 +23,15 @@ function hhmmMinutes(value: string): number {
   return hour * 60 + minute
 }
 
+/** 组级运行窗口写成人话：全天 / 每天 X–Y 开机。终点早于起点 = 跨午夜。 */
+function windowLabel(group: ShiftGroup): string {
+  const s = group.window_start || '00:00'
+  const e = group.window_end || '00:00'
+  if (s === '00:00' && e === '00:00') return '全天开机'
+  const span = e === '00:00' ? `${s}–24:00` : e < s ? `${s}–次日 ${e}` : `${s}–${e}`
+  return `每天 ${span} 开机`
+}
+
 /** 分钟数 → HH:MM；1440 写成 24:00 —— 时间轴是 0–24 点的周期，右端就是 24 点 */
 function timelineClock(total: number): string {
   if (total >= 1440) return '24:00'
@@ -387,8 +396,8 @@ export default function ShiftView({
                           })`,
                       )
                       .join(' → ')}
-                    {/* 一月一轮的交接点由换班时刻决定，日期段本身看不出几点换人 */}
-                    {monthCycle && `，换班日 ${group.switch_time || '00:00'} 交班`}
+                    {/* 一月一轮的每天几点开机由组级运行窗口决定，日期段本身看不出 */}
+                    {monthCycle && `，${windowLabel(group)}`}
                   </div>
                 )}
               </div>

@@ -1092,6 +1092,33 @@ def upsert_group(payload: dict[str, Any]) -> int:
     if not month_cycle:
         # 一天一轮的换班点由时刻表或小时数决定，这个字段留着只会误导
         switch_time = "00:00"
+    # 组级运行窗口（一月一轮）：每天 window_start 开机到 window_end 停机。
+    # 00:00/00:00 表示全天；终点早于起点表示跨午夜（20:00–次日 02:00）。没传沿用库里的旧值。
+    if "window_start" in payload or "window_end" in payload:
+        raw_ws = str(payload.get("window_start") or "").strip()
+        raw_we = str(payload.get("window_end") or "").strip()
+    else:
+        row = db.query_one("SELECT window_start, window_end FROM shift_groups WHERE id=?", (group_id,))
+        raw_ws = str((row["window_start"] if row else "") or "")
+        raw_we = str((row["window_end"] if row else "") or "")
+    window_start = raw_ws or "00:00"
+    window_end = raw_we or "00:00"
+    if month_cycle:
+        if not is_hhmm(window_start):
+            raise ValueError(f"运行窗口起点「{window_start}」格式应为 HH:MM")
+        if not is_hhmm(window_end):
+            raise ValueError(f"运行窗口终点「{window_end}」格式应为 HH:MM")
+        hour_text, minute_text = window_start.split(":")
+        window_start = f"{int(hour_text):02d}:{int(minute_text):02d}"
+        hour_text, minute_text = window_end.split(":")
+        window_end = f"{int(hour_text):02d}:{int(minute_text):02d}"
+        # 起止相同只允许 00:00/00:00（全天），其余相等 = 零长度窗口
+        if window_start == window_end and window_start != "00:00":
+            raise ValueError("运行窗口的起点和终点不能相同（全天请用 00:00–00:00）")
+    else:
+        # 一天一轮没有组级运行窗口，这两个字段留着只会误导
+        window_start = "00:00"
+        window_end = "00:00"
     # 域名绑定已经挪到 DNS 页，这里只管老字段：没传就保持原值，别被整表提交清空
     if "ddns_record" in payload:
         ddns_record = str(payload.get("ddns_record") or "").strip()
@@ -1232,10 +1259,10 @@ def upsert_group(payload: dict[str, Any]) -> int:
                 (group_id,),
             ).fetchall()
             old_row = conn.execute(
-                "SELECT cycle, switch_time FROM shift_groups WHERE id=?", (group_id,)
-            ).fetchone() or {"cycle": "day", "switch_time": "00:00"}
+                "SELECT cycle, window_start, window_end FROM shift_groups WHERE id=?", (group_id,)
+            ).fetchone() or {"cycle": "day", "window_start": "00:00", "window_end": "00:00"}
             old_cycle = str(old_row["cycle"] or "day")
-            old_switch = str(old_row["switch_time"] or "00:00")
+            old_window = (str(old_row["window_start"] or "00:00"), str(old_row["window_end"] or "00:00"))
             old_signature = [
                 (
                     row["server_id"],
@@ -1264,19 +1291,20 @@ def upsert_group(payload: dict[str, Any]) -> int:
             ]
             conn.execute(
                 "UPDATE shift_groups SET name=?, enabled=?, failover_enabled=?, ddns_record=?, "
-                "cycle=?, switch_time=? WHERE id=?",
-                (name, enabled, failover, ddns_record, cycle, switch_time, group_id),
+                "cycle=?, switch_time=?, window_start=?, window_end=? WHERE id=?",
+                (name, enabled, failover, ddns_record, cycle, switch_time, window_start, window_end, group_id),
             )
-            # 成员构成、周期或换班时刻变了就重置轮换起点，避免时序错乱
-            if old_signature != new_signature or old_cycle != cycle or old_switch != switch_time:
+            # 成员构成、周期或运行窗口变了就重置轮换起点，避免时序错乱
+            new_window = (window_start, window_end)
+            if old_signature != new_signature or old_cycle != cycle or old_window != new_window:
                 conn.execute(
                     "UPDATE shift_groups SET anchor_at=? WHERE id=?", (int(time.time()), group_id)
                 )
-            if old_switch != switch_time:
-                # 换班时刻一变，一月一轮的班次起点（slot = 段首日 + 该时刻）就全变了：
+            if old_window != new_window:
+                # 运行窗口一变，一月一轮的班次起点（slot = 段首日 + 开机时刻）就全变了：
                 # 旧 run 再也读不到，旧事件也会永远停在「进行中」（自动换班只开新事件，
                 # 不收尾同组的旧事件）。这里就地收尾 + 清掉旧 run，让下一轮从干净的
-                # 新班次重排一遍，用户看到的是一次「按新时刻重来」，而不是一堆死记录。
+                # 新班次重排一遍，用户看到的是一次「按新窗口重来」，而不是一堆死记录。
                 now = int(time.time())
                 for stale in conn.execute(
                     "SELECT id FROM events WHERE group_id=? AND status='running'",
@@ -1284,7 +1312,7 @@ def upsert_group(payload: dict[str, Any]) -> int:
                 ).fetchall():
                     conn.execute(
                         "UPDATE events SET status='done', finished_at=?, "
-                        "detail='换班时刻已修改，本节中止' WHERE id=?",
+                        "detail='运行窗口已修改，本节中止' WHERE id=?",
                         (now, int(stale["id"])),
                     )
                 conn.execute("DELETE FROM shift_runs WHERE group_id=?", (group_id,))
@@ -1292,7 +1320,7 @@ def upsert_group(payload: dict[str, Any]) -> int:
         else:
             cur = conn.execute(
                 "INSERT INTO shift_groups(name, enabled, failover_enabled, ddns_record, cycle, "
-                "switch_time, anchor_at, created_at) VALUES(?,?,?,?,?,?,?,?)",
+                "switch_time, window_start, window_end, anchor_at, created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
                 (
                     name,
                     enabled,
@@ -1300,6 +1328,8 @@ def upsert_group(payload: dict[str, Any]) -> int:
                     ddns_record,
                     cycle,
                     switch_time,
+                    window_start,
+                    window_end,
                     int(time.time()),
                     int(time.time()),
                 ),

@@ -129,6 +129,15 @@ function endDisplay(start: string, end: string): string {
   return end
 }
 
+/** 组级运行窗口写成人话：全天 / 每天 X–Y 开机。终点早于起点 = 跨午夜。 */
+function windowSummary(start: string, end: string): string {
+  const s = start || '00:00'
+  const e = end || '00:00'
+  if (s === '00:00' && e === '00:00') return '全天开机'
+  const span = e === '00:00' ? `${s}–24:00` : e < s ? `${s}–次日 ${e}` : `${s}–${e}`
+  return `每天 ${span} 开机，其余全组停机`
+}
+
 
 /** 把「HH:MM 起始 + 时长小时」换算成「HH:MM 结束」；算到 24:00 归零成 00:00（表示到午夜） */
 /** 由起止时刻算时长（小时）；end 为 00:00 表示到午夜，按 +24 小时算 */
@@ -150,7 +159,13 @@ function minuteToHHMM(total: number): string {
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`
 }
 
-/** HH:MM → 距 0 点的分钟数；24:00 / 00:00 当「到午夜」算 1440 */
+/** HH:MM → 距 0 点的分钟数；24:00 算 1440（到午夜），00:00 保持 0，非法返回 -1 */
+function hhmmMinutes(value: string): number {
+  const [hour, minute] = (value || '').split(':').map(Number)
+  if (!Number.isFinite(hour) || !Number.isFinite(minute)) return -1
+  return hour * 60 + minute
+}
+
 /** 分钟数写成人话：「8 小时」「1 小时 30 分」 */
 function spanText(minutes: number): string {
   if (minutes <= 0) return '0 小时'
@@ -184,8 +199,10 @@ export default function GroupDialog({
   const [enabled, setEnabled] = useState(group?.enabled ?? true)
   const [failover, setFailover] = useState(group?.failover_enabled ?? true)
   const [cycle, setCycle] = useState<Cycle>(group?.cycle === 'month' ? 'month' : 'day')
-  // 一月一轮的换班时刻：每段最后一天到这个点才交接，默认 0 点（老行为）
-  const [switchTime, setSwitchTime] = useState(group?.switch_time || '00:00')
+  // 一月一轮的组级运行窗口：每天几点开机到几点停机，默认 00:00–00:00 = 全天。
+  // 终点早于起点 = 跨午夜，月末最后一天自然溢出到次月凌晨。
+  const [windowStart, setWindowStart] = useState(group?.window_start || '00:00')
+  const [windowEnd, setWindowEnd] = useState(group?.window_end || '00:00')
   const [rows, setRows] = useState<Row[]>(() => {
     if (group?.members?.length) {
       return group.members.map((member) => ({
@@ -274,9 +291,9 @@ export default function GroupDialog({
     const gapText = gaps.length
       ? `，空档 ${gaps.map(([from, to]) => (from === to ? `${from} 日` : `${from}–${to} 日`)).join('、')}（全组停机）`
       : ''
-    // 换班时刻只影响「几点交接」，不改变日期段，所以放在句末一句带过
+    // 运行窗口只决定「每天几点开、几点停」，不改变日期段，所以放在句末一句带过
     return {
-      text: `本月 ${monthDays} 天：${parts.join(' ｜ ')}${gapText}${idleText}，换班日 ${switchTime || '00:00'} 交班`,
+      text: `本月 ${monthDays} 天：${parts.join(' ｜ ')}${gapText}${idleText}，${windowSummary(windowStart, windowEnd)}`,
       error: false,
     }
   }
@@ -292,6 +309,44 @@ export default function GroupDialog({
         error: false,
       }
     }
+    // 精确重叠：任何一分钟最多归一台，和后端保存校验同一套规则。
+    // 只看总时长会把「00:00–09:00 + 08:00–16:00」这种重叠 1 小时的错配漏掉
+    // （总时长 17 小时 < 24，反而显示成「空档 7 小时」），所以必须逐分钟对。
+    const owner = new Array(1440).fill(-1)
+    for (let i = 0; i < live.length; i += 1) {
+      const row = live[i]
+      const start = hhmmMinutes(row.start_time)
+      const end = hhmmMinutes(row.end_time)
+      if (start < 0 || end < 0) continue
+      if (start === end && start !== 0) {
+        return {
+          text: `「${labelOf(row.server_id)}」${row.start_time}–${row.end_time} 起止时刻相同`,
+          error: true,
+        }
+      }
+      // 终点早于起点 = 跨午夜（22:00–02:00）；终点 00:00 是「到午夜」，只占 [start, 24:00)
+      const ranges =
+        end <= start
+          ? end === 0
+            ? [[start, 1440]]
+            : [[start, 1440], [0, end]]
+          : [[start, end]]
+      for (const [lo, hi] of ranges) {
+        for (let minute = lo; minute < hi && minute < 1440; minute += 1) {
+          if (owner[minute] >= 0) {
+            const other = live[owner[minute]]
+            return {
+              text:
+                `「${labelOf(row.server_id)}」${row.start_time}–${row.end_time} 与` +
+                `「${labelOf(other.server_id)}」${other.start_time}–${other.end_time}` +
+                ` 在 ${minuteToHHMM(minute)} 重叠，同一时刻只能有一台当班`,
+              error: true,
+            }
+          }
+          owner[minute] = i
+        }
+      }
+    }
     // 用 slotDuration 而不是直接减：00:00 在起点是「0 点」、在终点是「到午夜」，
     // 统一换算成分钟会把 00:00–08:00 算成 0 分钟，空档就凭空多出 8 小时
     const covered = live.reduce(
@@ -299,14 +354,6 @@ export default function GroupDialog({
       0,
     )
     const gap = Math.max(0, 1440 - covered)
-    if (covered > 1440) {
-      // 超过 24 小时只可能是时段重叠：保存时会被拦下，这里先说清楚，
-      // 否则会掉进下面「没有空档」那句，看着像排得满满当当
-      return {
-        text: `一天排班 ${spanText(covered)}，超过 24 小时 —— 有班次重叠，保存会报错`,
-        error: true,
-      }
-    }
     if (gap > 0) {
       return { text: `一天排班 ${spanText(covered)}，空档 ${spanText(gap)}（全组停机）`, error: false }
     }
@@ -479,13 +526,15 @@ export default function GroupDialog({
    *  以前这里是「让上一个成员提前收工」—— 改本行起日会连带改上一行止日，
    *  于是永远首尾相接、月中排不出空档。现在位置各管各的，重叠交给保存时校验。
    *
-   *  止日空着、或比新起日还早时，默认给到月末：填个「11」应该是 11–月末，
-   *  而不是缩成 11–11 让人再改一次。
+   *  只有最后一个启用的组员，止日才默认跳到月末（填「11」= 11–月末）；
+   *  中间组员的止日留给用户自己填，否则每台都默认到月末，段与段必然重叠。
    */
   function setStartDay(index: number, value: number) {
     if (!rows[index]?.enabled) return
     const day = Math.min(Math.max(Math.round(value) || 1, 1), monthDays)
-    const end = rows[index].end_day >= day ? rows[index].end_day : monthDays
+    let lastEnabled = -1
+    for (let i = 0; i < rows.length; i += 1) if (rows[i].enabled) lastEnabled = i
+    const end = rows[index].end_day >= day ? rows[index].end_day : index === lastEnabled ? monthDays : 0
     update(index, { start_day: day, end_day: end })
   }
 
@@ -603,10 +652,10 @@ export default function GroupDialog({
           enabled,
           failover_enabled: failover,
           cycle,
-          // 24:00 是输入框给的写法（0 点交接），库里和接口只认 00:00：
-          // 后端校验是 00:00–23:59，原样送过去会报「格式应为 HH:MM」
-          switch_time:
-            cycle === 'month' ? (switchTime === '24:00' ? '00:00' : switchTime || '00:00') : '00:00',
+          // 组级运行窗口：每天几点开机到几点停机。24:00 是「到午夜」的自然写法，
+          // 库里和接口只认 00:00；终点早于起点表示跨午夜。
+          window_start: cycle === 'month' ? (windowStart === '24:00' ? '00:00' : windowStart || '00:00') : '00:00',
+          window_end: cycle === 'month' ? (windowEnd === '24:00' ? '00:00' : windowEnd || '00:00') : '00:00',
           ddns_record: record,
           members: rows.map((row) => ({
             server_id: row.server_id,
@@ -692,27 +741,32 @@ export default function GroupDialog({
         />
         <div className="hint">
           {cycle === 'month'
-            ? '周期 1 个月：组员按天轮换，每台各填自己的当班起止日；中间没排到的日子就是空档，那几天全组停机。'
-            : '周期 1 天：组员在当天 0–24 点里轮换，没排到的时段是空档。'}
+            ? '组员按天轮换，各填当班起止日，空出的日子全组停机。'
+            : '组员按时刻轮换当天 0–24 点，空出的时段全组停机；当天最后一班可跨午夜（终点填早于起点）。'}
         </div>
       </div>
 
       {cycle === 'month' && (
         <div className="field">
-          <label>换班时刻</label>
+          <label>运行窗口</label>
           <div className="member-times">
-            {/* 和起止时刻用同一个控件：点进去都是选中小时，能敲 930 / 2400，
-                右侧时钟按钮弹系统选择器。原生 time 控件只能点面板，两处手感不一样 */}
             <TimeField
-              value={switchTime}
-              onChange={setSwitchTime}
-              title="换班时刻：每段在这一天的这个点交接"
-              ariaLabel="换班时刻"
+              value={windowStart}
+              onChange={setWindowStart}
+              title="每天开机时刻"
+              ariaLabel="运行窗口起点"
+            />
+            <span className="member-time-sep">–</span>
+            <TimeField
+              value={windowEnd}
+              display={endDisplay(windowStart, windowEnd)}
+              onChange={setWindowEnd}
+              title="每天停机时刻"
+              ariaLabel="运行窗口终点"
             />
           </div>
           <div className="hint">
-            换班日到这个点交班，跨月也一样；推荐设为睡眠时间点，可无感切换。
-            24:00 与 00:00 都表示 0 点交接。
+            当班日只在此窗口开机，其余全组停机；结束早于开始即跨午夜，00:00–24:00 为全天。
           </div>
         </div>
       )}
@@ -853,8 +907,8 @@ export default function GroupDialog({
         </div>
         <div className="hint">
           {cycle === 'month'
-            ? '从 1 号起按日期轮换，不看小时边界。每台各填自己的起止日，段与段之间空出来的日子就是空档，那几天全组停机（想铺满整月就点「平摊天数」）。2 月只有 28/29 天时，填超的止日会自动截到月末。交班时先给下一位开机，确认运行后才把上一位节省停机。'
-            : '一天一轮就是当天 0–24 点的一张排班表：每台填「班次名称 + 起止时刻」，小时数由时刻算出来。没排到的时段是空档，那段时间全组停机（想铺满就点「平摊工时」）。交接同样先开下一位、确认运行后才停上一位。'}
+            ? '铺满整月点「平摊天数」；止日填超月末自动截到当月最后一天。交班先开下一位、确认运行后才停上一位。'
+            : '铺满 24 小时点「平摊工时」。交班先开下一位、确认运行后才停上一位。'}
         </div>
       </div>
 

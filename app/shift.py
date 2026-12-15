@@ -307,8 +307,8 @@ def _month_layout(
 ) -> list[tuple[dict[str, Any], int, int]]:
     """当月排班表：[(成员, 起始日, 结束日)]，日号从 1 开始、含首尾。
 
-    日号只管「哪几天」，具体几点交接由 `switch_time` 决定（见 `_schedule_now`）：
-    每段实际覆盖 D 日 switch_time → D+n 日 switch_time。
+    日号只管「哪几天」，每天几点开机由组级运行窗口 `window_start/window_end` 决定
+    （见 `_duty_at_month`）：每段覆盖 D 日 → D+n 日，段内每天只在运行窗口内开机。
 
     **位置由成员自己的起止日决定**，不再从 1 号顺序累加。这样每段之间可以留空
     （1–8 当班、9–14 停机、15–24 再当班），月末排不满也是空档。重叠由保存时拦住
@@ -352,28 +352,63 @@ def _month_layout(
     return segments
 
 
-def _duty_at_month(group: dict[str, Any], now_ts: float) -> tuple[dict[str, Any], int] | None:
-    """一月一轮：按天排，从当月 1 号的换班时刻起依次铺开。
+def _window_span(group: dict[str, Any]) -> tuple[int, int]:
+    """组级运行窗口：(start_min, end_min)，end 相对当天 0 点，跨午夜时 end < start。
 
-    slot 起点是「某人这段第一天的换班时刻」，跨月自然产生新 slot，run 表不用改。
-    切点之前的那几个小时仍算上一位：03:00 交班时，1 号 00:00–02:59 还是上月最后一位。
+    00:00/00:00 表示全天（返回 0, 1440）；「X:XX/00:00」（start>0、end=0）按老习惯
+    表示到当天 24:00；其余 end 早于 start 表示跨午夜到次日（20:00–02:00）。非法值兜底 0。
+    """
+    start = _hhmm_to_minutes(group.get("window_start") or "00:00")
+    end = _hhmm_to_minutes(group.get("window_end") or "00:00")
+    if start < 0:
+        start = 0
+    if end < 0:
+        end = 0
+    if start == 0 and end == 0:
+        return 0, 1440
+    if end == 0:
+        end = 1440
+    return start, end
+
+
+def _duty_at_month(group: dict[str, Any], now_ts: float) -> tuple[dict[str, Any], int] | None:
+    """一月一轮：按起止日 + 组级运行窗口判定当班。
+
+    组员按起止日轮换（哪几天归谁），每天只在运行窗口 [window_start, window_end) 内
+    开机，窗口外全组停机省费用；起止日没盖住的日子是空档。跨午夜的运行窗口在
+    月末最后一天自然溢出到次月凌晨（班次开始日落在上月末，归属上月那一段）。
+
+    slot 起点 = 段首日的窗口开始时刻，段级；跨月自然产生新 slot，run 表不用改。
     """
     members = active_members(group)
     if not members:
         return None
-    now = _schedule_now(group, now_ts)
-    layout = _month_layout(group, now.year, now.month)
-    switch = dt.timedelta(minutes=_switch_minutes(group))
+    tz = _timezone(_group_timezone(group))
+    now = dt.datetime.fromtimestamp(now_ts, tz)
+    minute = now.hour * 60 + now.minute
+    wstart, wend = _window_span(group)
 
-    def start_of(day: int) -> int:
-        base = now.replace(day=day, hour=0, minute=0, second=0, microsecond=0)
-        return int((base + switch).timestamp())
+    # 运行窗口判定 + 确定班次开始日（跨午夜窗口的后段属于前一天开始的班）
+    if wend >= wstart:
+        if not (wstart <= minute < wend):
+            return None  # 窗口外，全组停机
+        shift_year, shift_month, shift_day = now.year, now.month, now.day
+    else:
+        if minute >= wstart:
+            shift_year, shift_month, shift_day = now.year, now.month, now.day
+        elif minute < wend:
+            prev = now - dt.timedelta(days=1)
+            shift_year, shift_month, shift_day = prev.year, prev.month, prev.day
+        else:
+            return None  # 跨午夜窗口的中间空档（wend <= minute < wstart）
 
+    # 班次开始日落在谁的起止日范围
+    layout = _month_layout(group, shift_year, shift_month)
     for member, start_day, end_day in layout:
-        if start_day <= now.day <= end_day:
-            return member, start_of(start_day)
-    # 没盖住今天 = 空档日：全组停机，由 `_run_group` 处理。
-    # 以前这里让第一位兜底，等于把用户没排的日子偷偷排给第一台。
+        if start_day <= shift_day <= end_day:
+            base = dt.datetime(shift_year, shift_month, start_day, 0, 0, 0, tzinfo=tz)
+            return member, int((base + dt.timedelta(minutes=wstart)).timestamp())
+    # 没盖住 = 空档日：全组停机，由 `_run_group` 处理。
     return None
 
 
@@ -471,34 +506,25 @@ def _ddns_state_of(group_id: int, duty_id: int) -> str:
     return dns.combine_status(statuses)
 
 
-def _switch_minutes(group: dict[str, Any]) -> int:
-    """一月一轮的换班时刻（组时区下的分钟数），默认 0 点。
-
-    只对月模式有意义；库里存空串 / 脏值时按 0 点算，宁可退化成老行为，
-    也不要因为一个字段把整组排班算崩。
-    """
-    minutes = _hhmm_to_minutes(group.get("switch_time"))
-    return minutes if 0 <= minutes < 1440 else 0
-
-
 def _schedule_now(group: dict[str, Any], now_ts: float) -> dt.datetime:
-    """排班钟：真实时间往回拨一个换班时刻，切点正好落在它的 0 点。
+    """排班钟：真实时间往回拨运行窗口的起点，切点正好落在窗口开始时刻。
 
-    一月一轮的一段是「D 日 switch_time → D+n 日 switch_time」。把整条时间轴
-    平移 switch_minutes 之后，日号判断、月末天数、跨月全部照旧按自然月算：
-    12-01 00:30 在 03:00 交班的组里，排班钟还是 11-30 21:30，仍属 11 月最后一段；
+    一月一轮的一段是「D 日 window_start → D+n 日 window_start」。把整条时间轴
+    平移 window_start 之后，日号判断、月末天数、跨月全部照旧按自然月算：
+    12-01 00:30 在 20:00 开机的组里，排班钟还是 11-30 04:30，仍属 11 月最后一段；
     那份排班表用的也是 11 月的天数（30 天），不会误用 12 月的 31 天。
     """
     tz = _timezone(_group_timezone(group))
     local = dt.datetime.fromtimestamp(now_ts, tz)
-    return local - dt.timedelta(minutes=_switch_minutes(group))
+    wstart, _ = _window_span(group)
+    return local - dt.timedelta(minutes=wstart)
 
 
 def _day_key(group: dict[str, Any], now_ts: float) -> str:
-    """排班日（YYYY-MM-DD）：以换班时刻为一天的起点，不是自然日 0 点。
+    """排班日（YYYY-MM-DD）：以运行窗口起点为一天的起点，不是自然日 0 点。
 
-    代班复位、代班记录、通知去重都用它。若用自然日，填了 03:00 交班的组会在
-    0 点就复位代班、3 点才换班，中间三小时里排班表和实际当班对不上。
+    代班复位、代班记录、通知去重都用它。若用自然日，填了 20:00 开机的组会在
+    0 点就复位代班、20 点才换班，中间二十小时里排班表和实际当班对不上。
     """
     return _schedule_now(group, now_ts).strftime("%Y-%m-%d")
 
@@ -591,32 +617,60 @@ def next_switch_at(group: dict[str, Any], now_ts: float) -> float | None:
 
 
 def _next_switch_month(group: dict[str, Any], now_ts: float) -> float:
-    """一月一轮：下一班开始 = 当前这段最后一天的换班时刻（次日的同一时刻）。
+    """一月一轮：下一班 = 当前段的窗口结束（交班给下一位）；空档 = 下一个有当班的窗口开始。
 
-    月末那天加一天自然落到下月 1 号，所以 28/29/30/31 天的月份都不用特判；
-    比如 2 月 28 天、段排到 28 号、交班时刻 03:00 → 下次换班是 3-01 03:00。
+    段边界由起止日决定：当班中返回段最后一天（end_day）的运行窗口结束时刻，跨午夜
+    窗口在月末自然溢出到次月；空档期逐日往后找第一个有当班的日子，返回它的窗口开始。
     """
-    now = _schedule_now(group, now_ts)
-    layout = _month_layout(group, now.year, now.month)
-    switch = dt.timedelta(minutes=_switch_minutes(group))
+    tz = _timezone(_group_timezone(group))
+    now = dt.datetime.fromtimestamp(now_ts, tz)
+    wstart, wend = _window_span(group)
 
-    def after(day: int) -> float:
-        base = now.replace(day=day, hour=0, minute=0, second=0, microsecond=0)
-        return float(int((base + dt.timedelta(days=1) + switch).timestamp()))
+    duty = _duty_at_month(group, now_ts)
+    if duty:
+        member, slot = duty
+        # 当班中：下一班 = 当前段最后一天的窗口结束（交班给下一位）。用 slot 反推
+        # 段的年/月，跨月溢出时 now 已在次月、end_day 还在上月，照样定位得对。
+        end_day = int(member.get("end_day") or 0)
+        slot_dt = dt.datetime.fromtimestamp(slot, tz)
+        if end_day > 0:
+            # end_day 是库里原始值，可能填超当月天数（2 月填到 31）。_month_layout
+            # 会把它截到月末，这里必须同步钳制，否则 2 月 16–31 的组在 28 号当班时
+            # slot_dt.replace(day=31) 会抛「day is out of range for month」。
+            month_days = calendar.monthrange(slot_dt.year, slot_dt.month)[1]
+            end_day = min(end_day, month_days)
+            base = slot_dt.replace(day=end_day, hour=0, minute=0, second=0, microsecond=0)
+            if wend >= wstart:
+                end_dt = base + dt.timedelta(minutes=wend)
+            else:
+                # 跨午夜：段最后一天窗口从 wstart 开到次日 wend（月末自然溢出次月）
+                end_dt = base + dt.timedelta(days=1, minutes=wend)
+            return int(end_dt.timestamp())
+        return int(
+            (now.replace(hour=0, minute=0, second=0, microsecond=0) + dt.timedelta(days=1, minutes=wstart)).timestamp()
+        )
 
-    def start_of(day: int) -> float:
-        base = now.replace(day=day, hour=0, minute=0, second=0, microsecond=0)
-        return float(int((base + switch).timestamp()))
-
-    for _member, start_day, end_day in layout:
-        if start_day <= now.day <= end_day:
-            return after(end_day)
-    # 空档日：下一班 = 本月后面最近那一段的起点；本月已经没有段了就是下月 1 号
-    for _member, start_day, _end_day in layout:
-        if start_day > now.day:
-            return start_of(start_day)
-    # 兜底：本月最后一天之后的那次交接
-    return after(calendar.monthrange(now.year, now.month)[1])
+    # 空档/停机：从今天起逐日找第一个「有当班」的日子，返回它的窗口开始时刻
+    days_in_month = calendar.monthrange(now.year, now.month)[1]
+    owner: dict[int, dict[str, Any]] = {}
+    for _member, start_day, end_day in _month_layout(group, now.year, now.month):
+        for d in range(start_day, min(end_day, days_in_month) + 1):
+            owner[d] = _member
+    for d in range(now.day, days_in_month + 1):
+        if d not in owner:
+            continue
+        candidate = now.replace(day=d, hour=0, minute=0, second=0, microsecond=0) + dt.timedelta(
+            minutes=wstart
+        )
+        if candidate > now:
+            return int(candidate.timestamp())
+    # 本月没剩了：下月第一段的起点
+    ny, nm = (now.year + 1, 1) if now.month == 12 else (now.year, now.month + 1)
+    for _member, start_day, _end_day in _month_layout(group, ny, nm):
+        return int(
+            (dt.datetime(ny, nm, start_day, 0, 0, 0, tzinfo=tz) + dt.timedelta(minutes=wstart)).timestamp()
+        )
+    return int(now_ts) + 86400
 
 
 def _next_switch_timetable(group: dict[str, Any], now_ts: float) -> float:
@@ -702,24 +756,21 @@ def gap_summary(group: dict[str, Any], now_ts: float) -> tuple[float, int]:
 
 
 def _gap_slot_key(group: dict[str, Any], now_ts: float) -> str:
-    """空档的去重键：这段空档开始的时间戳。
+    """空档的去重键：这段空档结束（下一个有当班的窗口起点）的时间戳。
 
     同一段空档内每分钟算出来的键相同，所以事件和「已停机」的判断只做一次；
     跨天空档（22:00–06:00）也算一段，不会在午夜被切成两条。
     """
     tz_name = _group_timezone(group)
     if is_month_cycle(group):
-        now = _schedule_now(group, now_ts)
-        layout = _month_layout(group, now.year, now.month)
-        switch = dt.timedelta(minutes=_switch_minutes(group))
-        prev_end = 0
-        for _member, start_day, end_day in layout:
-            if start_day > now.day:
-                break
-            prev_end = end_day
-        first_day = prev_end + 1 if prev_end else 1
-        base = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-        return str(int((base + dt.timedelta(days=first_day - 1) + switch).timestamp()))
+        # 窗口化后月模式的「空档」有两类：排班表没盖住的日子（整天空档），以及
+        # 当班日子里的窗口外时段（每天停机）。它们会连成一段连续的停机期，也可能
+        # 一段窗口外时段紧接一段空档日。用「空档结束时刻」（= 下一个有当班的窗口
+        # 起点）当去重键最稳：同一段连续停机期内它恒定，不同段各不相同；而按
+        # 「最后一个已排段 + 1 天」算，在当班日窗口外时段里会把整段都算成同一键，
+        # 隔天再停机失败会被上一次的标记吞掉。
+        nxt = next_switch_at(group, now_ts)
+        return str(int(nxt)) if nxt else str(int(now_ts))
 
     now = dt.datetime.fromtimestamp(now_ts, _timezone(tz_name))
     minute_of_day = now.hour * 60 + now.minute
@@ -1429,6 +1480,11 @@ class Engine:
         """
         group_id = int(group["id"])
         name = group.get("name") or f"#{group_id}"
+        # 打一个「计划停机」标记：窗口外 / 空档期的停机是排班表预期内的，下次
+        # 当班回来（尤其一月一轮的窗口每天开开关关）是「按时恢复」，不该像被抢占
+        # 那样记一条 warning 恢复事件。reconcile_group 读到并清掉它，只在这一次拉起
+        # 时生效 —— 之后同一班再被抢占停下，才会重新走「抢占恢复」留痕。
+        repo.set_flag(f"gap_resume:{group_id}")
         # 进空档那一刻如果上一班次的换班还没收尾（手点换班正好压在交班点上、
         # 或上一班卡在「等待当班到位」），空档会把全组停掉，那条事件就再没人
         # 收尾，最近事件里永远转圈。这里统一收一次；已经在空档里重复进来时
@@ -1547,6 +1603,11 @@ class Engine:
         duty_member, shift_start = picked
         slot_key = str(shift_start)
         run = repo.get_run(group_id, slot_key) or {}
+        # 从排班空档 / 运行窗口外「按时回来」：这次当班是被计划停掉的，拉起要安静。
+        # 用一次性标志和「被抢占恢复」区分 —— 前者是预期内的停→开，不该记恢复事件，
+        # 后者才是真异常。读后立即清掉，别残留到下一班把一次真抢占也当成计划内。
+        gap_resume = bool(repo.get_flag(f"gap_resume:{group_id}"))
+        repo.clear_flag(f"gap_resume:{group_id}")
 
         # manual 和 failover 是两个独立的含义：manual 是「人切的」，failover 是
         # 「流量超限自动转的」。当班覆盖已经由 actual_duty 统一处理，这里只读标志
@@ -1939,7 +2000,11 @@ class Engine:
                 self._mark_awaiting(group_id, slot_key)
 
         if duty_not_running:
-            if settled_before:
+            if settled_before and gap_resume:
+                # 计划停机后的按时恢复（空档 / 运行窗口每天开开关关）：直接拉起，
+                # 不记恢复事件、不发通知 —— 停是排班表预期的，不是异常。
+                event_id = 0
+            elif settled_before:
                 # 已结算的班次里当班又不跑了（被抢占 / 被手动停掉）→ 单独记一条恢复事件。
                 # 用 settled_before 而不是 phase：班次被网络抖动打回 switching 后，
                 # 这一班依然算「结算过」，不该按新换班再开一条事件。
