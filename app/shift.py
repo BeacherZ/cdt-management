@@ -3571,7 +3571,7 @@ class Engine:
         )
         results = notify.send_all(config, message)
         repo.set_flag(flag)
-        event_id = repo.add_event("daily_report", messages.ev("每日报告已推送"), f"已推送 / {len(servers)} 台服务器")
+        event_id = repo.add_event("daily_report", messages.ev("每日报告已推送"), f"已推送 / {len(servers)} 台实例")
         notify.note_notify(event_id, results)
         return True
 

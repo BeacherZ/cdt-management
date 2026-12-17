@@ -28,7 +28,7 @@ BOOTSTRAP_PASSWORD = os.environ.get("CDT_ADMIN_PASSWORD", "").strip()
 BRAND = os.environ.get("CDT_BRAND", "CDT-Management")
 
 # 「关于」里检查更新用的仓库
-REPO = os.environ.get("CDT_REPO", "BeacherZ/cdt-management")
+REPO = os.environ.get("CDT_REPO", "BeacherZ/CDT-Management")
 
 # 对账间隔（秒）。低于 30 秒会打爆阿里云 API 配额。
 RECONCILE_INTERVAL = max(30, int(os.environ.get("CDT_RECONCILE_INTERVAL", "60")))
