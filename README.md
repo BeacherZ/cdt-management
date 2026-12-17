@@ -156,6 +156,8 @@
 <details>
 <summary>详细说明</summary>
 
+> **怎么换**：实例管理 → 实例卡片右上角「更换 IP」按钮（网络图标）→ 按弹窗四步走：准备 → 核对配置 → 换完怎么处理 → 确认。选保留旧 IP 的话，卡片上会出现「回退 / 释放」按钮。
+>
 > **支持范围**：只支持绑定在 ECS 上的普通按量 IP；固定公网 IP、预付费或带宽计费的实例不支持。
 >
 > **新 IP 完全参照旧 IP**：线路、计费方式、资源组、是否加入共享带宽包，都跟旧 IP 一致，不做「顺便升级」。
@@ -324,10 +326,12 @@ curl -fsSL https://raw.githubusercontent.com/BeacherZ/cdt-management/main/instal
 
 | 路径 | 内容 |
 | --- | --- |
-| `cdt-management.db` | SQLite：实例、保活、换班组、均衡组、换班进度、事件、流量采样 |
+| `cdt-management.db` | SQLite 主库：实例、保活、换班组、均衡组、换班进度、事件、流量采样 |
+| `cdt-management.db-wal` / `-shm` | SQLite 运行期文件，随主库自动生成，停容器后自动合并回主库 |
 | `master.key` | 加密主密钥，**必须与 db 一起备份**，丢了 AccessKey Secret 无法解密 |
+| `logs/` | 运行日志，可不备份 |
 
-备份直接拷整个目录；换机器时两个文件一起搬。
+备份直接拷 `cdt-management` 文件夹（即挂载的数据目录，默认 `/opt/docker/cdt-management`）；建议先停容器再拷，避免主库与 WAL 不一致；换机器时整个文件夹一起搬。
 
 ## 🔒公网部署与安全
 
