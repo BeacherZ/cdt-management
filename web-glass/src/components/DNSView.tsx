@@ -23,6 +23,7 @@ import type {
 import { timeAgo } from '../time'
 import { ownerIcon, type OwnerKind } from '../owners'
 import { Badge, Empty, OwnerIcon, type Tone } from './ui'
+import { RegionFlag } from './RegionFlag'
 
 type Props = {
   dns: DnsState
@@ -71,7 +72,7 @@ function lastSyncText(ts: number): string {
 
 /* ------------------------------------------------------------ 绑定下拉 */
 
-type BindItem = { value: string; label: string }
+type BindItem = { value: string; label: string; regionId?: string }
 type BindSection = { label: string; kind?: OwnerKind; items: BindItem[] }
 
 const UNBOUND: BindItem = { value: '', label: '不绑定（这条记录不会被动）' }
@@ -171,7 +172,10 @@ function BindPicker({
         aria-expanded={open}
         onClick={() => setOpen((prev) => !prev)}
       >
-        <span className="bind-trigger-text">{current.label}</span>
+        <span className="bind-trigger-text">
+          {current.regionId && <RegionFlag regionId={current.regionId} size={15} />}
+          <span className="bind-item-label">{current.label}</span>
+        </span>
         <ChevronDown size={14} className="bind-caret" aria-hidden />
       </button>
       {open && (
@@ -216,7 +220,10 @@ function BindPicker({
                   className={`bind-option${item.value === value ? ' is-active' : ''}`}
                   onClick={() => pick(item.value)}
                 >
-                  <span className="bind-option-text">{item.label}</span>
+                  <span className="bind-option-text">
+                    {item.regionId && <RegionFlag regionId={item.regionId} size={15} />}
+                    <span className="bind-item-label">{item.label}</span>
+                  </span>
                   {item.value === value && <Check size={13} aria-hidden />}
                 </button>
               ))}
@@ -291,25 +298,38 @@ export default function DNSView({
   // 下拉分组：所有实例 → 闲散手动 → 单机保活 → 换班组 → 均衡组。
   // 后四项是同一批机器的不同视角（快捷入口），有内容才出现，空的整组不占位。
   // 四个归属组的标题都带语义色图标，和实例管理、DNS 卡片下方那行是同一套映射。
+  const serverById = new Map(servers.map((server) => [server.id, server]))
   const bindSections: BindSection[] = []
   if (servers.length > 0) {
     bindSections.push({
       label: '所有实例',
-      items: servers.map((server) => ({ value: `server:${server.id}`, label: server.label })),
+      items: servers.map((server) => ({
+        value: `server:${server.id}`,
+        label: server.label,
+        regionId: server.region_id,
+      })),
     })
   }
   if (idleServers.length > 0) {
     bindSections.push({
       label: '闲散手动',
       kind: 'free',
-      items: idleServers.map((server) => ({ value: `server:${server.id}`, label: server.label })),
+      items: idleServers.map((server) => ({
+        value: `server:${server.id}`,
+        label: server.label,
+        regionId: server.region_id,
+      })),
     })
   }
   if (keepaliveServers.length > 0) {
     bindSections.push({
       label: '单机保活',
       kind: 'keepalive',
-      items: keepaliveServers.map((server) => ({ value: `server:${server.id}`, label: server.label })),
+      items: keepaliveServers.map((server) => ({
+        value: `server:${server.id}`,
+        label: server.label,
+        regionId: server.region_id,
+      })),
     })
   }
   if (groups.length > 0) {
@@ -526,6 +546,9 @@ export default function DNSView({
                           这里不再放「运行中 / 未运行」胶囊：卡片第一行的状态徽标
                           （未绑定 / 目标未运行 / 待同步 / 已同步 / 同步失败）已经说清了
                           目标在不在，同一个信息写两遍反而抢这一行的位置。 */}
+                      {target.kind === 'server' && serverById.get(target.id)?.region_id && (
+                        <RegionFlag regionId={serverById.get(target.id)?.region_id} size={14} />
+                      )}
                       <span className="dns-target-text">
                         {target.kind === 'group'
                           ? `换班组「${target.label}」`

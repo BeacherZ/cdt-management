@@ -1,8 +1,10 @@
 import { useState } from 'react'
 import { HeartPulse, TriangleAlert } from 'lucide-react'
 import { post } from '../api'
+import { regionLabel } from '../regions'
 import type { Keepalive, Server } from '../types'
 import { Modal, Segmented, Switch } from './ui'
+import { RegionFlag } from './RegionFlag'
 import TimeField from './TimeField'
 
 type Props = {
@@ -34,7 +36,7 @@ function endDisplay(start: string, end: string): string {
  */
 export default function KeepaliveDialog({ server, item, onClose, onSaved }: Props) {
   const editing = Boolean(item?.id)
-  const target = (item ?? server) as { label?: string; instance_id?: string } | null
+  const target = (item ?? server) as { label?: string; instance_id?: string; region_id?: string } | null
   const [enabled, setEnabled] = useState(item ? item.enabled : true)
 
   const [timeMode, setTimeMode] = useState<'all' | 'custom'>(
@@ -137,6 +139,12 @@ export default function KeepaliveDialog({ server, item, onClose, onSaved }: Prop
         <div className="meta-line" style={{ marginTop: 0 }}>
           <strong style={{ fontSize: 13 }}>{target?.label || '未知实例'}</strong>
           <code style={{ marginLeft: 8 }}>{target?.instance_id || '未填实例 ID'}</code>
+          {target?.region_id && (
+            <span className="card-region meta-right" title={target.region_id}>
+              <RegionFlag regionId={target.region_id} />
+              {regionLabel(target.region_id)}
+            </span>
+          )}
         </div>
         <div className="hint">机器固定不可改；要换机器就移出保活后重新添加。</div>
       </div>

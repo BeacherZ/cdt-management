@@ -11,8 +11,10 @@ import {
   Zap,
 } from 'lucide-react'
 import type { BalanceGroup } from '../types'
+import { regionLabel } from '../regions'
 import { currentTs } from '../time'
 import { Badge, Empty, Meter, statusLabel, statusTone } from './ui'
+import { RegionFlag } from './RegionFlag'
 
 type Props = {
   groups: BalanceGroup[]
@@ -196,9 +198,15 @@ export default function BalanceView({
                     >
                       <div className="slot-main">
                         <div className="slot-top">
-                          <span>第 {member.position + 1} 位</span>
-                          {!member.enabled && <Badge tone="gray">已禁用</Badge>}
-                          {member.over_limit && <Badge tone="amber">到阈值</Badge>}
+                          <span className="slot-top-main">第 {member.position + 1} 位</span>
+                          <span className="slot-top-right">
+                            <span className="slot-region" title={member.region_id}>
+                              <RegionFlag regionId={member.region_id} />
+                              <span className="slot-region-text">{regionLabel(member.region_id)}</span>
+                            </span>
+                            {!member.enabled && <Badge tone="gray">已禁用</Badge>}
+                            {member.over_limit && <Badge tone="amber">到阈值</Badge>}
+                          </span>
                         </div>
                         <div className="slot-name">{member.label || `#${member.server_id}`}</div>
                         <div className="slot-line">

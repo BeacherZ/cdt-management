@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react'
 import { ArrowRight, Clock3, Globe2, LoaderCircle, Pencil, Plus, Repeat, Trash2, Zap } from 'lucide-react'
 import type { ShiftGroup, ShiftMember } from '../types'
+import { regionLabel } from '../regions'
 import { currentTs } from '../time'
 import { Badge, Empty, Meter, groupStatePulse, groupStateTone, hoursText, statusLabel, statusTone } from './ui'
+import { RegionFlag } from './RegionFlag'
 
 type Props = {
   groups: ShiftGroup[]
@@ -337,7 +339,7 @@ export default function ShiftView({
                       >
                         <div className="slot-main">
                           <div className="slot-top">
-                            <span>
+                            <span className="slot-top-main">
                               第 {member.position + 1} 位
                               {monthCycle
                                 ? ` · ${member.span_label || '本月未排班'}`
@@ -345,7 +347,13 @@ export default function ShiftView({
                                   ? ` · ${slotPeriod(member.slot_name, member.start_time, member.end_time)}`
                                   : ` · ${hoursText(member.hours)}`}
                             </span>
-                            {!member.enabled && <Badge tone="gray">已禁用</Badge>}
+                            <span className="slot-top-right">
+                              <span className="slot-region" title={server.region_id}>
+                                <RegionFlag regionId={server.region_id} />
+                                <span className="slot-region-text">{regionLabel(server.region_id)}</span>
+                              </span>
+                              {!member.enabled && <Badge tone="gray">已禁用</Badge>}
+                            </span>
                           </div>
                           <div className="slot-name">{server.label}</div>
                           <div className="slot-line">

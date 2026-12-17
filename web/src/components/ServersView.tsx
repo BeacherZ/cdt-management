@@ -9,7 +9,6 @@ import {
   LayoutGrid,
   List,
   LoaderCircle,
-  MapPin,
   Pencil,
   Plus,
   Power,
@@ -45,6 +44,7 @@ import {
   statusTone,
   stoppedModeLabel,
 } from './ui'
+import { RegionFlag } from './RegionFlag'
 
 /**
  * 归属胶囊：卡片和列表共用这一份。
@@ -404,7 +404,7 @@ export default function ServersView({
                   </span>
                   {/* 悬浮提示给英文地域代码（cn-hongkong 这种），排查时比中文名好对日志 */}
                   <span className="card-region meta-right" title={server.region_id}>
-                    <MapPin size={11} />
+                    <RegionFlag regionId={server.region_id} />
                     {regionLabel(server.region_id)}
                   </span>
                 </div>
@@ -589,7 +589,7 @@ function ServerTable({
                       {server.site === 'international' ? '国际' : '中国'}
                     </span>
                     <span className="server-table-cell">
-                      <MapPin size={11} />
+                      <RegionFlag regionId={server.region_id} />
                       {/* 地域名长度不一（中国香港 / 日本（东京）），列一窄就会顶到右边的公网 IP 上，
                           这里交给省略号收尾，完整名字放 title */}
                       <span className="server-table-cell-text" title={regionLabel(server.region_id)}>

@@ -11,6 +11,7 @@ import {
 import { api, post, SLOW_TIMEOUT_MS } from '../api'
 import type { BalanceGroup, Server } from '../types'
 import { Modal, Switch } from './ui'
+import { RegionFlag } from './RegionFlag'
 import ServerPicker from './ServerPicker'
 
 type OffAction = 'keep' | 'stop'
@@ -87,8 +88,8 @@ export default function BalanceDialog({ group, servers, onClose, onSaved }: Prop
     }
   }, [group?.id, group?.ddns_record])
 
-  const labelOf = (serverId: number) =>
-    servers.find((item) => item.id === serverId)?.label ?? '（实例已删除）'
+  const serverOf = (serverId: number) => servers.find((item) => item.id === serverId)
+  const labelOf = (serverId: number) => serverOf(serverId)?.label ?? '（实例已删除）'
 
   function patchRow(index: number, patch: Partial<Row>): void {
     setRows((current) => current.map((row, i) => (i === index ? { ...row, ...patch } : row)))
@@ -257,9 +258,14 @@ export default function BalanceDialog({ group, servers, onClose, onSaved }: Prop
                 title="点击选择实例"
                 onClick={() => setPicking(index)}
               >
-                <span className="member-pick-text">
-                  {row.server_id ? labelOf(row.server_id) : '选择实例'}
-                </span>
+                {row.server_id ? (
+                  <>
+                    <RegionFlag regionId={serverOf(row.server_id)?.region_id} size={15} />
+                    <span className="member-pick-text">{labelOf(row.server_id)}</span>
+                  </>
+                ) : (
+                  <span className="member-pick-text">选择实例</span>
+                )}
               </button>
               <div className="member-off">
                 <span>下班后</span>

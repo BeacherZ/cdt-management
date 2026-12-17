@@ -9,7 +9,6 @@ import {
   HeartPulse,
   Info,
   Loader2,
-  MapPin,
   Repeat,
   Scale,
   Server as ServerIcon,
@@ -25,6 +24,7 @@ import { clockText, timeAgo } from '../time'
 import { regionLabel } from '../regions'
 import { ownerBase, ownerIcon, ownerLabel } from '../owners'
 import { Badge, Empty, Meter, OwnerIcon, Ring, money, statusLabel, statusTone } from './ui'
+import { RegionFlag } from './RegionFlag'
 
 const EVENT_ICON: Record<string, typeof Info> = {
   shift_done: Zap,
@@ -286,7 +286,7 @@ export default function DashboardView({
                           概览要的是「这台在哪个机房」——少一个胶囊，这一列干净很多 */}
                       <td data-label="地域">
                         <span className="inst-region" title={server.region_id}>
-                          <MapPin size={11} />
+                          <RegionFlag regionId={server.region_id} />
                           <span className="inst-region-text">{regionLabel(server.region_id)}</span>
                         </span>
                       </td>

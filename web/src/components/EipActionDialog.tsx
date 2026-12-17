@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, ArrowRight, Check, LoaderCircle, Network, TriangleAlert } from 'lucide-react'
 import { api, post } from '../api'
+import { regionLabel } from '../regions'
 import type { EipOperation, Server } from '../types'
 import { Modal } from './ui'
+import { RegionFlag } from './RegionFlag'
 
 type Props = {
   server: Server
@@ -230,6 +232,12 @@ export default function EipActionDialog({ server, action, onClose, onDone }: Pro
             <div className="meta-line" style={{ marginTop: 0 }}>
               <strong style={{ fontSize: 13 }}>{server.label}</strong>
               <code style={{ marginLeft: 8 }}>{server.instance_id || '未填实例 ID'}</code>
+              {server.region_id && (
+                <span className="card-region meta-right" title={server.region_id}>
+                  <RegionFlag regionId={server.region_id} />
+                  {regionLabel(server.region_id)}
+                </span>
+              )}
             </div>
           </div>
 

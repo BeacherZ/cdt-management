@@ -4,6 +4,7 @@ import { post } from '../api'
 import { DEFAULT_REGION, GROUP_ORDER, poolOf, regionsFor } from '../regions'
 import type { Server as ServerType, SiteType, StopMode } from '../types'
 import { Modal, Segmented } from './ui'
+import { RegionFlag } from './RegionFlag'
 import ConfirmDialog from './ConfirmDialog'
 import ProbeCard from './ProbeCard'
 
@@ -243,25 +244,30 @@ export default function ServerDialog({
           <label htmlFor="region">
             <MapPin size={12} /> 地域<span className="req" aria-hidden="true">*</span>
           </label>
-          <select
-            id="region"
-            className="select"
-            value={form.region_id}
-            onChange={(event) =>
-              setForm((current) => withPoolQuota(current, event.target.value))
-            }
-          >
-            {groupedRegions(form.site).map((entry) => (
-              <optgroup key={entry.group} label={entry.group}>
-                {entry.items.map((region) => (
-                  <option key={region.value} value={region.value}>
-                    {region.label}（{region.value}）
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-            {!regionKnown && <option value={form.region_id}>{form.region_id}（不在当前站点列表）</option>}
-          </select>
+          <div className="region-select-wrap">
+            <RegionFlag regionId={form.region_id} size={15} />
+            <select
+              id="region"
+              className="select region-select"
+              value={form.region_id}
+              onChange={(event) =>
+                setForm((current) => withPoolQuota(current, event.target.value))
+              }
+            >
+              {groupedRegions(form.site).map((entry) => (
+                <optgroup key={entry.group} label={entry.group}>
+                  {entry.items.map((region) => (
+                    <option key={region.value} value={region.value}>
+                      {region.label}（{region.value}）
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+              {!regionKnown && (
+                <option value={form.region_id}>{form.region_id}（不在当前站点列表）</option>
+              )}
+            </select>
+          </div>
         </div>
       </div>
 

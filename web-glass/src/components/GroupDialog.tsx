@@ -3,6 +3,7 @@ import { Divide, GripVertical, Plus, Repeat, Trash2, TriangleAlert } from 'lucid
 import { api, post, SLOW_TIMEOUT_MS } from '../api'
 import type { Server, ShiftGroup } from '../types'
 import { Modal, Segmented, Switch, hoursText } from './ui'
+import { RegionFlag } from './RegionFlag'
 import ServerPicker from './ServerPicker'
 import TimeField from './TimeField'
 
@@ -249,8 +250,12 @@ export default function GroupDialog({
     setError('')
   }
 
+  function serverOf(serverId: number): Server | undefined {
+    return servers.find((server) => server.id === serverId)
+  }
+
   function labelOf(serverId: number): string {
-    return servers.find((server) => server.id === serverId)?.label ?? '（实例已删除）'
+    return serverOf(serverId)?.label ?? '（实例已删除）'
   }
 
   /** 底部预览：把当月怎么分的直接写成日期段，空档在哪几号一眼可见 */
@@ -799,9 +804,14 @@ export default function GroupDialog({
                 title="点击选择实例"
                 onClick={() => setPicking(index)}
               >
-                <span className="member-pick-text">
-                  {row.server_id ? labelOf(row.server_id) : '选择实例'}
-                </span>
+                {row.server_id ? (
+                  <>
+                    <RegionFlag regionId={serverOf(row.server_id)?.region_id} size={15} />
+                    <span className="member-pick-text">{labelOf(row.server_id)}</span>
+                  </>
+                ) : (
+                  <span className="member-pick-text">选择实例</span>
+                )}
               </button>
               <input
                 className="input member-slot"

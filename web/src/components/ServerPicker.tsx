@@ -2,8 +2,10 @@ import { useState } from 'react'
 import { Check, HeartPulse, TriangleAlert } from 'lucide-react'
 import { del } from '../api'
 import { ownerBase, ownerIcon, ownerLabel, ownerTone } from '../owners'
+import { regionLabel } from '../regions'
 import type { Server } from '../types'
 import { Modal, OwnerIcon } from './ui'
+import { RegionFlag } from './RegionFlag'
 
 type Props = {
   servers: Server[]
@@ -161,7 +163,13 @@ export default function ServerPicker({
               >
                 <span className="server-pick-main">
                   <span className="server-pick-name">{server.label}</span>
-                  <code className="server-pick-id">{server.instance_id || '未填实例 ID'}</code>
+                  <span className="server-pick-meta">
+                    <code className="server-pick-id">{server.instance_id || '未填实例 ID'}</code>
+                    <span className="server-pick-region" title={server.region_id}>
+                      <RegionFlag regionId={server.region_id} size={14} />
+                      <span>{regionLabel(server.region_id)}</span>
+                    </span>
+                  </span>
                 </span>
                 <span
                   className={`owner-tag ${ownerTone(owner)}${owner && !owner.active ? ' paused' : ''}`}

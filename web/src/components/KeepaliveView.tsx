@@ -3,7 +3,6 @@ import {
   Globe2,
   HeartPulse,
   LoaderCircle,
-  MapPin,
   Pencil,
   Plus,
   Power,
@@ -15,6 +14,7 @@ import { regionLabel } from '../regions'
 import { windowSummary } from '../keepalive'
 import type { Keepalive, Server } from '../types'
 import { Badge, Empty, Meter, statusLabel, statusTone } from './ui'
+import { RegionFlag } from './RegionFlag'
 
 /** 后端把多台记录用顿号连成一串（一台可以绑多条），这里拆回一个个小框 */
 function dnsRecords(value?: string): string[] {
@@ -161,7 +161,7 @@ export default function KeepaliveView({
                     {item.public_ip || '无公网 IP'}
                   </span>
                   <span className="card-region meta-right" title={item.region_id}>
-                    <MapPin size={11} />
+                    <RegionFlag regionId={item.region_id} />
                     {regionLabel(item.region_id)}
                   </span>
                 </div>
