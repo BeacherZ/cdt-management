@@ -105,10 +105,10 @@
 }
 
 .ab-nav-item.on {
-  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 85%, #fff), var(--accent));
-  color: #fff;
+  background: var(--accent-soft);
+  color: var(--accent);
   font-weight: 600;
-  box-shadow: 0 3px 10px -3px color-mix(in srgb, var(--accent) 45%, transparent);
+  box-shadow: none;
 }
 
 .ab-nav-count {
@@ -127,8 +127,8 @@
 }
 
 .ab-nav-item.on .ab-nav-count {
-  background: rgba(255, 255, 255, 0.22);
-  color: #fff;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
 }
 
 .ab-nav-icon {
@@ -600,8 +600,9 @@
     gap: 8px;
   }
   .ab-pill .brand {
-    gap: 0;
+    gap: 8px;
     padding: 0;
+    min-width: 0;
     flex-shrink: 0;
   }
   .ab-pill .brand-mark {
@@ -614,7 +615,9 @@
     height: 17px;
   }
   .ab-pill .brand-text {
-    display: none;
+    display: block;
+    font-size: 14px;
+    white-space: nowrap;
   }
   .ab-tools {
     gap: 4px;
@@ -684,10 +687,10 @@
   }
 
   .ab-tab-item.on {
-    background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 85%, #fff), var(--accent));
-    color: #fff;
+    background: var(--accent-soft);
+    color: var(--accent);
     font-weight: 600;
-    box-shadow: 0 3px 10px -3px color-mix(in srgb, var(--accent) 45%, transparent);
+    box-shadow: none;
   }
 
   .ab-tab-badge {
@@ -710,8 +713,8 @@
   }
 
   .ab-tab-item.on .ab-tab-badge {
-    background: rgba(255, 255, 255, 0.24);
-    color: #fff;
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+    color: var(--accent);
   }
 }
 
