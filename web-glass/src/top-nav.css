@@ -552,36 +552,40 @@
   .ab-pill {
     display: flex;
     justify-content: space-between;
-    height: 52px;
-    padding: 0 12px;
-    gap: 6px;
+    height: 54px;
+    padding: 0 14px;
+    gap: 8px;
   }
   .ab-pill .brand {
-    gap: 7px;
-    padding: 2px 4px 2px 2px;
-    min-width: 0;
-    flex-shrink: 1;
+    gap: 0;
+    padding: 0;
+    flex-shrink: 0;
   }
   .ab-pill .brand-mark {
-    width: 28px;
-    height: 28px;
-    border-radius: 8px;
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+  }
+  .ab-pill .brand-mark svg {
+    width: 17px;
+    height: 17px;
   }
   .ab-pill .brand-text {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 13px;
+    display: none;
   }
   .ab-tools {
-    gap: 2px;
+    gap: 4px;
     flex-shrink: 0;
   }
   .ab-cmd-btn,
   .ab-icon-btn {
-    width: 28px;
-    height: 28px;
+    width: 34px;
+    height: 34px;
+  }
+  .ab-cmd-btn svg,
+  .ab-icon-btn svg {
+    width: 16px;
+    height: 16px;
   }
   .ab-nav {
     display: none;
@@ -638,17 +642,18 @@
 
   .ab-tab-badge {
     position: absolute;
-    top: 4px;
-    right: calc(50% - 21px);
-    min-width: 16px;
-    height: 15px;
+    top: 3px;
+    left: calc(50% + 11px);
+    min-width: 15px;
+    height: 14px;
     padding: 0 4px;
     border-radius: 999px;
     background: var(--line-strong);
     color: var(--ink);
     font-family: var(--mono);
-    font-size: 10px;
+    font-size: 9.5px;
     font-weight: 600;
+    line-height: 1;
     display: inline-flex;
     align-items: center;
     justify-content: center;
