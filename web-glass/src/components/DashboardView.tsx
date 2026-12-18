@@ -69,9 +69,11 @@ const RECENT_EVENT_PAGE = 8
 export default function DashboardView({
   overview,
   onNavigate,
+  onSelectServer,
 }: {
   overview: Overview
   onNavigate: (view: 'servers' | 'keepalive' | 'shift' | 'balance') => void
+  onSelectServer: (server: Overview['servers'][number]) => void
 }) {
   // 后端一次给最近 20 条，先露 8 条，剩下的点「显示更多事件」再展开
   const [eventCount, setEventCount] = useState(RECENT_EVENT_PAGE)
@@ -91,7 +93,7 @@ export default function DashboardView({
     <>
       <div className="page-head">
         <div>
-          <h1>运行概览</h1>
+          <h1>运行总览</h1>
           <p>
             当前 {overview.timezone} · {overview.now_label}
           </p>
@@ -213,7 +215,7 @@ export default function DashboardView({
       <div className="section">
         <div className="section-head">
           <h2>实例状态</h2>
-          <span className="section-desc">全部实例的在线状态、归属、费用与流量</span>
+          <span className="section-desc">全部实例的在线状态、归属、费用与流量（点击任意行查看详情）</span>
         </div>
         {overview.servers.length === 0 ? (
           <div className="card">
@@ -262,7 +264,11 @@ export default function DashboardView({
                     (group) => group.duty_server_id === server.id,
                   )
                   return (
-                    <tr key={server.id} className={running ? 'is-live' : ''}>
+                    <tr
+                      key={server.id}
+                      className={`is-clickable${running ? ' is-live' : ''}`}
+                      onClick={() => onSelectServer(server)}
+                    >
                       <td data-label="状态">
                         <Badge tone={statusTone(server.instance_status)} pulse={running}>
                           {statusLabel(server.instance_status)}

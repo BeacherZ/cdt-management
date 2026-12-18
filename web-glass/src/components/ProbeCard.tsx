@@ -222,11 +222,11 @@ export default function ProbeCard({
           {enabled ? (
             <>
               <div className="probe-actions">
-                <button type="button" className="btn" onClick={generate} disabled={busy}>
+                <button type="button" className="btn warn" onClick={generate} disabled={busy}>
                   {busy ? <LoaderCircle size={13} className="spin" /> : null}
                   重置令牌
                 </button>
-                <button type="button" className="btn" onClick={disable} disabled={busy}>
+                <button type="button" className="btn danger" onClick={disable} disabled={busy}>
                   停用探针
                 </button>
               </div>

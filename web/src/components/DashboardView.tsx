@@ -69,15 +69,14 @@ const RECENT_EVENT_PAGE = 8
 export default function DashboardView({
   overview,
   onNavigate,
+  onSelectServer,
 }: {
   overview: Overview
   onNavigate: (view: 'servers' | 'keepalive' | 'shift' | 'balance') => void
+  onSelectServer: (server: Overview['servers'][number]) => void
 }) {
-  // 后端一次给最近 20 条，先露 8 条，剩下的点「显示更多事件」再展开
   const [eventCount, setEventCount] = useState(RECENT_EVENT_PAGE)
   const running = overview.servers.filter((server) => server.instance_status === 'Running').length
-  // 实例环按「运行中占比」分健康度三档（越高越健康）：≥80% 绿、≥50% 黄、其余红。
-  // 与蓝色玻璃主题同一套逻辑，两个主题切换时颜色不会一个绿、一个黄。
   const runningPct = overview.servers.length ? (running / overview.servers.length) * 100 : 0
   const runningTone: 'health-good' | 'health-warn' | 'health-bad' =
     runningPct >= 80 ? 'health-good' : runningPct >= 50 ? 'health-warn' : 'health-bad'
@@ -91,7 +90,7 @@ export default function DashboardView({
     <>
       <div className="page-head">
         <div>
-          <h1>运行概览</h1>
+          <h1>运行总览</h1>
           <p>
             当前 {overview.timezone} · {overview.now_label}
           </p>
@@ -183,8 +182,6 @@ export default function DashboardView({
             tone="accent"
           />
         </button>
-        {/* 第 4 张：流量均衡。和前三张一样是「一个模块一张卡」的入口，
-            和联合换班卡保持同一套文案（N 组启用），不要一张说当班、一张说个数。 */}
         <button
           type="button"
           className="stat stat-link"
@@ -213,7 +210,7 @@ export default function DashboardView({
       <div className="section">
         <div className="section-head">
           <h2>实例状态</h2>
-          <span className="section-desc">全部实例的在线状态、归属、费用与流量</span>
+          <span className="section-desc">全部实例的在线状态、归属、费用与流量（点击任意行查看详情）</span>
         </div>
         {overview.servers.length === 0 ? (
           <div className="card">
@@ -262,7 +259,11 @@ export default function DashboardView({
                     (group) => group.duty_server_id === server.id,
                   )
                   return (
-                    <tr key={server.id} className={running ? 'is-live' : ''}>
+                    <tr
+                      key={server.id}
+                      className={`is-clickable${running ? ' is-live' : ''}`}
+                      onClick={() => onSelectServer(server)}
+                    >
                       <td data-label="状态">
                         <Badge tone={statusTone(server.instance_status)} pulse={running}>
                           {statusLabel(server.instance_status)}

@@ -1,16 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
+  ChevronDown,
   Gauge,
   Globe2,
   HeartPulse,
   LoaderCircle,
   LogOut,
+  Moon,
   RefreshCw,
   Repeat,
   Scale,
+  Search,
   Server as ServerIcon,
   Settings as SettingsIcon,
+  Sun,
+  Workflow,
   Zap,
 } from 'lucide-react'
 import { APIError, SLOW_TIMEOUT_MS, api, del, post } from './api'
@@ -39,78 +44,37 @@ import GroupDialog from './components/GroupDialog'
 import SettingsView from './components/SettingsView'
 import ConfirmDialog from './components/ConfirmDialog'
 import DNSView from './components/DNSView'
+import CommandPalette from './components/CommandPalette'
+import NodeDetailModal from './components/NodeDetailModal'
 import { Badge, Modal, OwnerIcon } from './components/ui'
 import { ownerIcon, ownerLabel, ownerTone } from './owners'
 import { syncClock } from './time'
-import { applyTheme, watchSystemTheme } from './theme'
+import { applyTheme, resolveTheme, watchSystemTheme } from './theme'
 
 type Phase = 'loading' | 'setup' | 'login' | 'ready' | 'fatal'
-type View =
-  | 'dashboard'
-  | 'keepalive'
-  | 'shift'
-  | 'balance'
-  | 'servers'
-  | 'dns'
-  | 'settings'
+type View = 'dashboard' | 'servers' | 'automation' | 'dns' | 'settings'
+type AutoTab = 'keepalive' | 'shift' | 'balance'
 type Toast = { id: number; tone: 'success' | 'error' | 'info'; message: string }
 
-/** 删除这类不可撤销的操作，统一走应用内二次确认（window.confirm 在桌面壳里可能被吞掉） */
 type ConfirmRequest = {
   title: string
   message: string
   hint?: string
   confirmText?: string
   failText?: string
-  /** 纯提示：只有一个「知道了」，不执行 run */
   notice?: boolean
   run: () => Promise<void>
 }
 
 const REFRESH_MS = 10_000
 
-type NavEntry = {
-  key: View
-  label: string
-  hint: string
-  icon: typeof Gauge
-  /** 归属色只在需要区分的两项上覆盖（保活紫 / 均衡蓝），其余统一品牌绿 */
-  tone?: 'keepalive' | 'balance'
-}
-
-/**
- * 侧栏分两段，中间一条线断开。
- *
- * 上段是三个「看数据」的页面，彼此平级、互不隶属 —— 以前把「实例管理」缩进挂在
- * 「概览」下面，读起来像是概览里的一个标签页，其实它是独立页面。
- *
- * 下段是「托管方式」：三种自动化流程，一台实例一次只能归其中一个管。
- * 没归属的机器不再单开一页 —— 它在「实例管理」里用顶部的归属选择筛出来，
- * 省得为了看一眼闲散机器就在两页之间来回跳。
- *
- * 每行都带一句副标题（鼠标停留可见）。只看「联合换班」四个字，第一次装的人
- * 判断不出它是按时段轮换几台机器；一句 11px 的说明比排得再整齐都管用。
- */
-const NAV_PAGES: NavEntry[] = [
-  { key: 'dashboard', label: '运行概览', hint: '运行状态与事件', icon: Gauge },
-  { key: 'servers', label: '实例管理', hint: '全部实例与流量', icon: ServerIcon },
-  { key: 'dns', label: 'DNS解析', hint: '解析记录与绑定', icon: Globe2 },
+const NAV_MAIN: { key: Exclude<View, 'settings'>; label: string; hint: string; icon: typeof Gauge }[] = [
+  { key: 'dashboard', label: '总览', hint: '运行状态与事件', icon: Gauge },
+  { key: 'servers', label: '实例', hint: '全部实例与流量', icon: ServerIcon },
+  { key: 'dns', label: '解析', hint: 'DNS 解析记录与绑定', icon: Globe2 },
+  { key: 'automation', label: '自动化', hint: '单机保活 / 联合换班 / 流量均衡', icon: Workflow },
 ]
 
-const NAV_MODES: NavEntry[] = [
-  { key: 'keepalive', label: '单机保活', hint: '一台常驻在线', icon: HeartPulse, tone: 'keepalive' },
-  { key: 'shift', label: '联合换班', hint: '多台按时段轮换', icon: Repeat },
-  { key: 'balance', label: '流量均衡', hint: '多台按月摊流量', icon: Scale, tone: 'balance' },
-]
-
-/**
- * 服务器 id → 归属，**含已停用的组员和保活**。
- *
- * 不能只看 server.managed：后端 managed_map 只标启用中的组员，停用的换班组 /
- * 均衡组成员在那里是空的，会被当成闲散机器 —— 既让归属筛选漏人，也会把卡片
- * 上的归写成「闲散手动」，和换班组成员选择器里的说法对不上。
- * 优先级照后端：换班 > 均衡 > 保活（正常库里不会两头都占，这里只求一个确定答案）。
- */
 function ownerMap(overview: Overview): Map<number, Managed> {
   const owners = new Map<number, Managed>()
   for (const item of overview.keepalives) {
@@ -139,8 +103,6 @@ function ownerMap(overview: Overview): Map<number, Managed> {
         name: group.name,
         active: group.enabled && member.enabled,
         group_id: group.id,
-        // 换班组也有当班：胶囊和均衡组一样写「· 当班 / · 非当班」，
-        // 非当班成员按钮锁着的时候才说得清为什么
         duty: member.is_duty,
       })
     }
@@ -148,19 +110,19 @@ function ownerMap(overview: Overview): Map<number, Managed> {
   return owners
 }
 
-function navCount(key: View, overview: Overview): number {
-  if (key === 'dns') return overview.dns?.records.length ?? 0
+function navCount(key: Exclude<View, 'settings'>, overview: Overview): number {
   if (key === 'servers') return overview.servers.length
-  if (key === 'keepalive') return overview.keepalives.length
-  if (key === 'shift') return overview.groups.length
-  if (key === 'balance') return overview.balances?.length ?? 0
+  if (key === 'dns') return overview.dns?.records.length ?? 0
+  if (key === 'automation') {
+    return overview.keepalives.length + overview.groups.length + (overview.balances?.length ?? 0)
+  }
   return 0
 }
 
 export default function App() {
   const [phase, setPhase] = useState<Phase>('loading')
   const [view, setView] = useState<View>('dashboard')
-  // 设置页有没有未保存的草稿：切页 / 退出登录前先问一句，别让改动静默丢失
+  const [autoTab, setAutoTab] = useState<AutoTab>('keepalive')
   const [settingsDirty, setSettingsDirty] = useState(false)
   const [meta, setMeta] = useState<InitStatus>({
     initialized: false,
@@ -173,8 +135,6 @@ export default function App() {
   const [fatal, setFatal] = useState('')
   const [toasts, setToasts] = useState<Toast[]>([])
   const [busyServer, setBusyServer] = useState<number | null>(null)
-  // 刷新只是重读一次云端状态，和开关机分开记：共用一个 busy 会让刷新时「关机」按钮
-  // 也转圈，看着像在关机。
   const [refreshingServer, setRefreshingServer] = useState<number | null>(null)
   const [billingServer, setBillingServer] = useState<number | null>(null)
   const [busyGroup, setBusyGroup] = useState<number | null>(null)
@@ -182,6 +142,11 @@ export default function App() {
     open: false,
     server: null,
   })
+  const [detailServerId, setDetailServerId] = useState<number | null>(null)
+  const [cmdOpen, setCmdOpen] = useState(false)
+  const [autoMenuOpen, setAutoMenuOpen] = useState(false)
+  const [mobileAutoOpen, setMobileAutoOpen] = useState(false)
+  const autoMenuTimer = useRef<number | null>(null)
   const [busyBalance, setBusyBalance] = useState<number | null>(null)
   const [balanceDialog, setBalanceDialog] = useState<{ open: boolean; group: BalanceGroup | null }>({
     open: false,
@@ -194,7 +159,6 @@ export default function App() {
   const [keepalivePicker, setKeepalivePicker] = useState(false)
   const [eipDialog, setEipDialog] = useState<{ server: Server } | null>(null)
   const [eipAction, setEipAction] = useState<{ server: Server; action: 'rollback' | 'release' } | null>(null)
-  // 单机保活设置页：新建时带 server，编辑时带 item
   const [keepaliveDialog, setKeepaliveDialog] = useState<{
     server: Server | null
     item: Keepalive | null
@@ -205,12 +169,11 @@ export default function App() {
   const [dnsSyncingAll, setDnsSyncingAll] = useState(false)
   const [reconciling, setReconciling] = useState(false)
   const [busyKeepalive, setBusyKeepalive] = useState<number | null>(null)
-  // 轮询连续失败两轮以上才置 true：偶发一次抖动静默跳过，别每分钟弹一次提示
   const [stale, setStale] = useState(false)
+  const [resolvedDark, setResolvedDark] = useState(false)
   const polling = useRef<number | null>(null)
   const pollingBusy = useRef(false)
   const failedRounds = useRef(0)
-  // settings 只在这里存一份，供 loadAll 判断「这次失败后还有没有旧值可用」
   const settingsRef = useRef<Settings | null>(null)
 
   const toast = useCallback((message: string, tone: Toast['tone'] = 'info') => {
@@ -220,8 +183,6 @@ export default function App() {
   }, [])
 
   const loadAll = useCallback(async (): Promise<void> => {
-    // 两个接口各自成败：settings 偶发一次 500 不该把已经取到的 overview 一起丢掉，
-    // 否则整页停在旧数据上，看起来像同步坏了。
     const [overviewResult, settingsResult] = await Promise.allSettled([
       api<Overview>('/api/v1/overview'),
       api<Settings>('/api/v1/settings'),
@@ -233,7 +194,6 @@ export default function App() {
         setPhase('login')
         return
       }
-      // 概览是整页的地基，取不到就没法渲染，如实抛给调用方
       throw error
     }
     setOverview(overviewResult.value)
@@ -242,13 +202,11 @@ export default function App() {
       settingsRef.current = settingsResult.value
       setSettings(settingsResult.value)
     } else if (!settingsRef.current) {
-      // 一次都没成功过：页脚的同步间隔、SDK 状态都没有来源，这时报错比空着诚实
       throw settingsResult.reason
     }
     setPhase('ready')
   }, [])
 
-  /** 弹窗保存成功后统一刷新：刷新失败也要给用户一句提示，不能吞成 unhandled rejection */
   async function refreshAfterSave(message: string) {
     try {
       await loadAll()
@@ -258,32 +216,47 @@ export default function App() {
     }
   }
 
-  // 界面上的时间显示全部以后端为准：每次拿到 overview 就把时区 / 今天 / 当前时刻
-  // 同步给时间模块，各组件不再自己 new Date()（跨国访问时浏览器时区会和排班错开）。
   useEffect(() => {
     if (overview) syncClock(overview)
   }, [overview])
 
-  // 外观：主题是后端存的设置，不是浏览器偏好。登录页 / 引导页固定浅色，
-  // 登录进来拿到 settings 之后才切到用户选的那一档。
   useEffect(() => {
     const mode = phase === 'ready' ? settings?.theme : 'light'
+    const resolved = resolveTheme(mode)
     applyTheme(mode)
-    // 只有「跟随系统」才订阅系统深浅变化；选死浅色 / 深色时系统怎么变都不动
+    setResolvedDark(resolved === 'dark')
     if (mode !== 'system') return
-    return watchSystemTheme((resolved) => applyTheme(resolved))
+    return watchSystemTheme((next) => {
+      applyTheme(next)
+      setResolvedDark(next === 'dark')
+    })
   }, [phase, settings?.theme])
 
-  // 离开设置页就清掉草稿标记：拦截只管「离开时」，出去之后不该残留到下次进来
+  useEffect(() => {
+    if (phase !== 'ready') return
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setCmdOpen((v) => !v)
+      }
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [phase])
+
   useEffect(() => {
     if (view !== 'settings') setSettingsDirty(false)
   }, [view])
 
-  // 切页回到顶部。单页应用换视图不换文档，浏览器不会自己重置滚动位置：
-  // 在运行概览滚到底、点侧栏切走，新页会直接停在中段，还得手动滚回去。
   useEffect(() => {
     window.scrollTo({ top: 0, left: 0, behavior: 'auto' })
   }, [view])
+
+  useEffect(() => {
+    return () => {
+      if (autoMenuTimer.current) window.clearTimeout(autoMenuTimer.current)
+    }
+  }, [])
 
   useEffect(() => {
     void (async () => {
@@ -312,7 +285,6 @@ export default function App() {
       return
     }
     polling.current = window.setInterval(() => {
-      // 后端慢于轮询间隔时别再叠一个请求上去，等上一轮回来再说
       if (pollingBusy.current) return
       pollingBusy.current = true
       void api<Overview>('/api/v1/overview')
@@ -338,6 +310,18 @@ export default function App() {
     }
   }, [phase])
 
+  async function toggleQuickTheme() {
+    const next = resolvedDark ? 'light' : 'dark'
+    applyTheme(next)
+    setResolvedDark(next === 'dark')
+    setSettings((cur) => (cur ? { ...cur, theme: next } : cur))
+    try {
+      await post('/api/v1/settings', { theme: next })
+    } catch {
+      // 后端保存失败不打断当前视觉切换
+    }
+  }
+
   async function reconcile() {
     if (reconciling) return
     setReconciling(true)
@@ -345,7 +329,6 @@ export default function App() {
       const result = await post<{ busy?: boolean }>('/api/v1/reconcile', undefined, SLOW_TIMEOUT_MS)
       await loadAll()
       if (result?.busy) {
-        // 后台还在跑上一轮，这一次请求被直接放弃了：不能说「已触发」。
         toast('上一轮同步还没结束，稍等几秒再试', 'info')
       } else {
         toast('已触发一轮同步', 'success')
@@ -367,14 +350,10 @@ export default function App() {
         managed_note?: string
       }>(`/api/v1/servers/${serverId}/actions/${action}`)
       await loadAll()
-      // 手动开关机是异步的：指令已下发，实例状态由后台轮询确认到位后打完成标志。
-      // 概览「最近事件」里能看到这条事件的转圈过程。
       toast(
         action === 'start' ? '已下发开机指令，正在确认状态…' : '已下发停机指令，正在确认状态…',
         'success',
       )
-      // 托管中的机器：后端按流程给不同说法（换班组会被下一轮纠正、
-      // 均衡组非当班不会被自动拉起），这里原样展示，不再自己拼一句通用文案。
       if (result?.managed_note) {
         toast(result.managed_note, 'info')
       }
@@ -385,7 +364,6 @@ export default function App() {
     }
   }
 
-  /** 实例手动排序：拖拽结束后把完整有序 id 列表持久化 */
   async function reorderServers(orderedIds: number[]) {
     try {
       await post('/api/v1/servers/reorder', { ids: orderedIds })
@@ -408,7 +386,6 @@ export default function App() {
     }
   }
 
-  /** 手动重查费用：BSS 接口慢，单独一个 loading，不跟状态刷新抢同一个 busy */
   async function serverBilling(server: Server) {
     setBillingServer(server.id)
     try {
@@ -439,24 +416,19 @@ export default function App() {
       failText: '删除失败',
       run: async () => {
         await del(`/api/v1/servers/${server.id}`)
+        setDetailServerId((cur) => (cur === server.id ? null : cur))
         await loadAll()
         toast('实例已删除', 'success')
       },
     })
   }
 
-  /**
-   * 打开更换 IP 的弹窗。
-   *
-   * 旧 IP 还保留着时直接拦下：再换一次会把当前 IP 也顶掉，被保留的那个就只能
-   * 去阿里云控制台处理了，面板上既回退不了也释放不了。这不是提醒，是不允许。
-   */
   function replaceEip(server: Server) {
     if (server.eip?.old_kept) {
       setConfirmBox({
         title: '旧 IP 未释放',
         message: `「${server.label}」还保留着旧 IP ${server.eip.old_ip || ''}，不能再次更换 IP。`,
-        hint: '请先在实例卡片上「回退」或「释放」旧 IP，再换新的 IP。',
+        hint: '请先「回退」或「释放」旧 IP，再换新的 IP。',
         notice: true,
         run: async () => {},
       })
@@ -465,14 +437,11 @@ export default function App() {
     setEipDialog({ server })
   }
 
-  /** 回退旧 IP：把旧 IP 绑回去、新 IP 释放掉（只对「保留旧 IP」的换法有效） */
   function rollbackEip(server: Server) {
-    // 三个 IP 弹窗互斥：先收起可能还开着的提示框，避免两层叠在一起
     setConfirmBox(null)
     setEipAction({ server, action: 'rollback' })
   }
 
-  /** 释放保留着的旧 IP，结束这次更换 */
   function releaseOldEip(server: Server) {
     setConfirmBox(null)
     setEipAction({ server, action: 'release' })
@@ -481,7 +450,6 @@ export default function App() {
   async function switchGroup(group: ShiftGroup) {
     setBusyGroup(group.id)
     try {
-      // 手动换班要等引擎锁（后台可能正在对账），再走完整轮换班流程
       await post(`/api/v1/groups/${group.id}/switch`, undefined, SLOW_TIMEOUT_MS)
       await loadAll()
       toast('正在切到下一台，完成后会推送通知', 'success')
@@ -516,7 +484,6 @@ export default function App() {
         SLOW_TIMEOUT_MS,
       )
       await loadAll()
-      // 当班自己就是全组最少时后端什么都不做，别提示「正在交给…」让人以为切了
       if (res?.result?.state === 'best') {
         toast(res.result.note || '当班已是用量最少的成员，无需切换', 'info')
       } else {
@@ -545,7 +512,6 @@ export default function App() {
   }
 
   function openKeepaliveDialog(server: Server) {
-    // 先关掉选择器，避免两个弹窗叠在一起
     setKeepalivePicker(false)
     setKeepaliveDialog({ server, item: null })
   }
@@ -578,8 +544,6 @@ export default function App() {
     })
   }
 
-  // -- DNS -----------------------------------------------------------
-  /** DNS 记录手动排序：拖拽结束后把完整有序记录名列表持久化 */
   async function reorderDns(ordered: string[]) {
     try {
       await post('/api/v1/dns/reorder', { records: ordered })
@@ -598,16 +562,13 @@ export default function App() {
       }>(
         `/api/v1/dns/records/${encodeURIComponent(record)}/bind`,
         { kind, id },
-        // 绑完会立刻同步一次解析（Cloudflare 走网络），给慢接口的超时
         SLOW_TIMEOUT_MS,
       )
       await loadAll()
-      // 绑定会立刻同步一次解析，把这次同步的结果带上，省得用户再去点「立即同步」
       const sync = result?.sync?.status ? `，解析${result.sync.status}` : ''
       if (!kind) {
         toast('已解绑，这条记录不再被动', 'success')
       } else if ((result?.records?.length ?? 0) > 1) {
-        // 一个目标可以挂多条域名，链第二条时提醒一下总量，免得以为是重复绑定
         toast(`已绑定${sync}，该目标现在有 ${result?.records?.length} 条域名`, 'success')
       } else {
         toast(`已绑定${sync}`, 'success')
@@ -625,13 +586,14 @@ export default function App() {
       const result = await post<{ status?: string; detail?: string }>(
         `/api/v1/dns/records/${encodeURIComponent(record)}/sync`,
         undefined,
-        // 单条同步内部还要重试 3 次、每次 12 秒超时，别用普通接口的 20 秒掐掉它
         SLOW_TIMEOUT_MS,
       )
       await loadAll()
       const ok = (result?.status ?? '').startsWith('✅')
-      toast(`${record}：${result?.status ?? '已处理'}${result?.detail && !ok ? `（${result.detail}）` : ''}`,
-        ok ? 'success' : 'info')
+      toast(
+        `${record}：${result?.status ?? '已处理'}${result?.detail && !ok ? `（${result.detail}）` : ''}`,
+        ok ? 'success' : 'info',
+      )
     } catch (error) {
       toast(error instanceof Error ? error.message : '同步失败', 'error')
     } finally {
@@ -669,7 +631,6 @@ export default function App() {
     }
   }
 
-  /** 返回 true 表示加成功了，DNS 页据此收起输入框 */
   async function addDnsRecord(name: string): Promise<boolean> {
     try {
       await post('/api/v1/dns/records', { record: name })
@@ -710,7 +671,6 @@ export default function App() {
     }
   }
 
-  /** 设置页有没保存的改动时先拦一下；真正要做的动作放在 run 里 */
   function guardSettingsDirty(actionLabel: string, run: () => void) {
     if (view !== 'settings' || !settingsDirty) {
       run()
@@ -728,10 +688,30 @@ export default function App() {
     })
   }
 
-  /** 站内跳转统一入口：离开设置页时才有拦截，进设置页不拦 */
-  function goTo(next: View) {
+  function openAutoMenu() {
+    if (autoMenuTimer.current) {
+      window.clearTimeout(autoMenuTimer.current)
+      autoMenuTimer.current = null
+    }
+    setAutoMenuOpen(true)
+  }
+
+  function closeAutoMenuSoon() {
+    if (autoMenuTimer.current) window.clearTimeout(autoMenuTimer.current)
+    autoMenuTimer.current = window.setTimeout(() => {
+      setAutoMenuOpen(false)
+      autoMenuTimer.current = null
+    }, 120)
+  }
+
+  function goTo(next: View, nextAutoTab?: AutoTab) {
+    setAutoMenuOpen(false)
+    setMobileAutoOpen(false)
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur()
+    }
+    if (nextAutoTab) setAutoTab(nextAutoTab)
     if (next === view) {
-      // 已经在这一页：再点一次当「回到顶部」，长页面滑到底不用手动滚回去
       window.scrollTo({ top: 0, left: 0, behavior: 'auto' })
       return
     }
@@ -746,7 +726,7 @@ export default function App() {
     try {
       await post('/api/v1/auth/logout')
     } catch {
-      // 后端吊销失败不阻断本地登出；票据仍由服务端 14 天 TTL 兜底
+      // 后端吊销失败不阻断本地登出
     } finally {
       setPhase('login')
       setOverview(null)
@@ -800,132 +780,188 @@ export default function App() {
   }
 
   const keepaliveIds = new Set(overview.keepalives.map((item) => item.server_id))
-  // 已编进换班组的机器按班次自动启停，单机保活会自动让位，界面上不再给"加入"入口
   const groupedIds = new Set(
     overview.groups.flatMap((group) => group.members.map((member) => member.server_id)),
   )
-  // 全量归属（含停用的组员）：实例管理顶部的归属筛选、加入保活选择器都用这一份
   const owners = ownerMap(overview)
+  const detailServer =
+    detailServerId !== null ? overview.servers.find((s) => s.id === detailServerId) ?? null : null
 
-  // 侧栏一行：图标 + 名称 +（有东西才显示的）数量胶囊。
-  // 上段页面和下段托管方式共用这一份，避免两处各写一遍、样式慢慢走偏。
-  // 说明不再占一行：七项各带一句小字，一屏全是文字，反而是最挑不出项的那种排法；
-  // 改成 title，鼠标停上去照样能看到它说的是什么。
-  const navRow = (item: NavEntry) => {
-    const Icon = item.icon
-    const count = navCount(item.key, overview)
-    return (
-      <button
-        key={item.key}
-        className={`nav-item${item.tone ? ` nav-tone-${item.tone}` : ''}${
-          view === item.key ? ' on' : ''
-        }`}
-        title={item.hint}
-        aria-current={view === item.key ? 'page' : undefined}
-        onClick={() => goTo(item.key)}
-      >
-        <Icon size={15} />
-        <span className="nav-text">{item.label}</span>
-        {count > 0 && <span className="nav-count">{count}</span>}
-      </button>
-    )
+  function goFromDashboard(target: 'servers' | 'keepalive' | 'shift' | 'balance') {
+    if (target === 'servers') {
+      goTo('servers')
+    } else {
+      goTo('automation', target)
+    }
   }
 
   return (
-    <div className="app-shell">
-      <aside className="sidebar">
-        <button
-          type="button"
-          className="brand"
-          title="回到运行概览"
-          aria-label="回到运行概览"
-          onClick={() => goTo('dashboard')}
-        >
-          <div className="brand-mark">
-            <Repeat size={18} />
-          </div>
-          <div className="brand-text">
-            <strong>{overview.brand}</strong>
-          </div>
-        </button>
-
-        <nav className="nav-list" aria-label="主视图">
-          <div className="nav-group">
-            <div className="nav-label">控制台</div>
-            {NAV_PAGES.map(navRow)}
-          </div>
-          <div className="nav-group">
-            <div className="nav-label">自动化</div>
-            {NAV_MODES.map(navRow)}
-          </div>
-        </nav>
-
-        <div className="sidebar-foot">
+    <div className="ab-shell">
+      {/* 顶部居中悬浮毛玻璃胶囊导航 */}
+      <div className="ab-nav-wrap">
+        <header className="ab-pill">
           <button
-            className={`nav-item${view === 'settings' ? ' on' : ''}`}
-            onClick={() => goTo('settings')}
+            type="button"
+            className="brand"
+            title="回到总览"
+            onClick={() => goTo('dashboard')}
           >
-            <SettingsIcon size={15} />
-            <span className="nav-text">设置</span>
+            <div className="brand-mark">
+              <Repeat size={16} />
+            </div>
+            <div className="brand-text">
+              <strong>{overview.brand}</strong>
+            </div>
           </button>
-          <button className="nav-item" onClick={logout}>
-            <LogOut size={15} />
-            <span className="nav-text">退出</span>
-          </button>
-          <div className="meta" style={{ paddingLeft: 12, marginTop: 4 }}>
-            <Zap size={10} />{' '}
-            {overview.channel === 'dev' ? 'dev' : `v${overview.version}`}
-          </div>
-        </div>
-      </aside>
 
-      <main className="main-area">
+          <nav className="ab-nav" aria-label="主视图">
+            {NAV_MAIN.map((item) => {
+              const Icon = item.icon
+              const count = navCount(item.key, overview)
+              if (item.key === 'automation') {
+                const autoItems: {
+                  key: AutoTab
+                  label: string
+                  tone: 'keepalive' | 'shift' | 'balance'
+                  icon: typeof HeartPulse
+                  count: number
+                }[] = [
+                  {
+                    key: 'keepalive',
+                    label: '单机保活',
+                    tone: 'keepalive',
+                    icon: HeartPulse,
+                    count: overview.keepalives.length,
+                  },
+                  {
+                    key: 'shift',
+                    label: '联合换班',
+                    tone: 'shift',
+                    icon: Repeat,
+                    count: overview.groups.length,
+                  },
+                  {
+                    key: 'balance',
+                    label: '流量均衡',
+                    tone: 'balance',
+                    icon: Scale,
+                    count: overview.balances?.length ?? 0,
+                  },
+                ]
+                return (
+                  <div
+                    key={item.key}
+                    className={`ab-nav-dropdown${autoMenuOpen ? ' is-open' : ''}`}
+                    onMouseEnter={openAutoMenu}
+                    onMouseLeave={closeAutoMenuSoon}
+                  >
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      className={`ab-nav-item ab-nav-trigger${view === item.key ? ' on' : ''}`}
+                      title={item.hint}
+                      aria-haspopup="menu"
+                      aria-expanded={autoMenuOpen}
+                      aria-current={view === item.key ? 'page' : undefined}
+                    >
+                      <Icon size={14} />
+                      <span>{item.label}</span>
+                      {count > 0 && <span className="ab-nav-count">{count}</span>}
+                      <ChevronDown size={12} className="ab-nav-caret" />
+                    </div>
+                    <div className="ab-auto-menu" role="menu" aria-label="自动化子模块">
+                      {autoItems.map((sub) => {
+                        const SubIcon = sub.icon
+                        const active = view === 'automation' && autoTab === sub.key
+                        return (
+                          <button
+                            key={sub.key}
+                            type="button"
+                            role="menuitem"
+                            className={`ab-auto-option tone-${sub.tone}${active ? ' on' : ''}`}
+                            onClick={() => goTo('automation', sub.key)}
+                          >
+                            <SubIcon size={14} className="ab-auto-icon" />
+                            <span className="ab-auto-label">{sub.label}</span>
+                            <span className="ab-auto-count">{sub.count}</span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )
+              }
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  className={`ab-nav-item${view === item.key ? ' on' : ''}`}
+                  title={item.hint}
+                  aria-current={view === item.key ? 'page' : undefined}
+                  onClick={() => goTo(item.key)}
+                >
+                  <Icon size={14} />
+                  <span>{item.label}</span>
+                  {count > 0 && <span className="ab-nav-count">{count}</span>}
+                </button>
+              )
+            })}
+          </nav>
+
+          <div className="ab-tools">
+            <button
+              type="button"
+              className="ab-cmd-btn"
+              title="搜索实例、域名或执行快捷操作 (Ctrl+K)"
+              onClick={() => setCmdOpen(true)}
+            >
+              <Search size={14} />
+              <span className="ab-cmd-label">搜索或指令…</span>
+              <span className="ab-cmd-kbd">⌘K</span>
+            </button>
+
+            <button
+              type="button"
+              className="ab-icon-btn"
+              title="立即同步"
+              disabled={reconciling}
+              onClick={reconcile}
+            >
+              {reconciling ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={15} />}
+            </button>
+
+            <button
+              type="button"
+              className="ab-icon-btn"
+              title={resolvedDark ? '切换浅色模式' : '切换深色模式'}
+              onClick={() => void toggleQuickTheme()}
+            >
+              {resolvedDark ? <Sun size={15} /> : <Moon size={15} />}
+            </button>
+
+            <button
+              type="button"
+              className={`ab-icon-btn${view === 'settings' ? ' on' : ''}`}
+              title="系统设置"
+              onClick={() => goTo('settings')}
+            >
+              <SettingsIcon size={15} />
+            </button>
+
+            <button type="button" className="ab-icon-btn" title="退出登录" onClick={logout}>
+              <LogOut size={15} />
+            </button>
+          </div>
+        </header>
+      </div>
+
+      {/* 居中宽画布 */}
+      <main className="ab-canvas">
         {view === 'dashboard' && (
           <DashboardView
             overview={overview}
-            onNavigate={goTo}
-          />
-        )}
-
-        {view === 'keepalive' && (
-          <KeepaliveView
-            keepalives={overview.keepalives}
-            servers={overview.servers}
-            groupedIds={groupedIds}
-            busyId={busyServer}
-            refreshingId={refreshingServer}
-            togglingId={busyKeepalive}
-            onAdd={() => setKeepalivePicker(true)}
-            onToggle={toggleKeepalive}
-            onEdit={(item) => setKeepaliveDialog({ server: null, item })}
-            onRemove={removeKeepalive}
-            onAction={serverAction}
-            onRefresh={refreshServer}
-          />
-        )}
-
-        {view === 'shift' && (
-          <ShiftView
-            groups={overview.groups}
-            serverCount={overview.servers.length}
-            monthDays={overview.month_days}
-            busyId={busyGroup}
-            onAdd={() => setGroupDialog({ open: true, group: null })}
-            onEdit={(group) => setGroupDialog({ open: true, group })}
-            onDelete={deleteGroup}
-            onSwitch={switchGroup}
-          />
-        )}
-
-        {view === 'balance' && (
-          <BalanceView
-            groups={overview.balances ?? []}
-            serverCount={overview.servers.length}
-            busyId={busyBalance}
-            onAdd={() => setBalanceDialog({ open: true, group: null })}
-            onEdit={(group) => setBalanceDialog({ open: true, group })}
-            onDelete={deleteBalance}
-            onSwitch={switchBalance}
+            onNavigate={goFromDashboard}
+            onSelectServer={(server) => setDetailServerId(server.id)}
           />
         )}
 
@@ -956,6 +992,52 @@ export default function App() {
           />
         )}
 
+        {view === 'automation' && (
+          <>
+            {autoTab === 'keepalive' && (
+              <KeepaliveView
+                keepalives={overview.keepalives}
+                servers={overview.servers}
+                groupedIds={groupedIds}
+                busyId={busyServer}
+                refreshingId={refreshingServer}
+                togglingId={busyKeepalive}
+                onAdd={() => setKeepalivePicker(true)}
+                onToggle={toggleKeepalive}
+                onEdit={(item) => setKeepaliveDialog({ server: null, item })}
+                onRemove={removeKeepalive}
+                onAction={serverAction}
+                onRefresh={refreshServer}
+              />
+            )}
+
+            {autoTab === 'shift' && (
+              <ShiftView
+                groups={overview.groups}
+                serverCount={overview.servers.length}
+                monthDays={overview.month_days}
+                busyId={busyGroup}
+                onAdd={() => setGroupDialog({ open: true, group: null })}
+                onEdit={(group) => setGroupDialog({ open: true, group })}
+                onDelete={deleteGroup}
+                onSwitch={switchGroup}
+              />
+            )}
+
+            {autoTab === 'balance' && (
+              <BalanceView
+                groups={overview.balances ?? []}
+                serverCount={overview.servers.length}
+                busyId={busyBalance}
+                onAdd={() => setBalanceDialog({ open: true, group: null })}
+                onEdit={(group) => setBalanceDialog({ open: true, group })}
+                onDelete={deleteBalance}
+                onSwitch={switchBalance}
+              />
+            )}
+          </>
+        )}
+
         {view === 'dns' && (
           <DNSView
             dns={overview.dns}
@@ -983,36 +1065,127 @@ export default function App() {
             onDirtyChange={setSettingsDirty}
           />
         )}
-
-        <div
-          style={{
-            marginTop: 28,
-            display: 'flex',
-            alignItems: 'center',
-            gap: 10,
-            fontSize: 12,
-            color: 'var(--muted-soft)',
-          }}
-        >
-          <button className="btn ghost sm" onClick={reconcile} disabled={reconciling}>
-            {reconciling ? <LoaderCircle size={12} className="spin" /> : <RefreshCw size={12} />} 立即同步
-          </button>
-          {stale && (
-            <Badge tone="amber" dot>
-              连不上后端，数据可能已过期
-            </Badge>
-          )}
-          <span>
-            {`同步间隔 ${settings.reconcile_interval} 秒${
-              Number(settings.reconcile_offset) > 0
-                ? `（第 ${settings.reconcile_offset} 秒）`
-                : ''
-            } · ${overview.timezone}`}
-          </span>
-          {!settings.sdk_ready && <Badge tone="amber">阿里云 SDK 未就绪</Badge>}
-          {settings.dry_run && <Badge tone="amber">DRY RUN</Badge>}
-        </div>
       </main>
+
+      {/* 底部极简状态条 */}
+      <footer className="ab-foot">
+        <Badge tone={stale ? 'amber' : 'green'} pulse={!stale}>
+          {stale ? '连接异常，数据可能已过期' : '实时轮询中'}
+        </Badge>
+        <span className="tabular">
+          同步间隔 {settings.reconcile_interval}s
+          {Number(settings.reconcile_offset) > 0 ? `（第 ${settings.reconcile_offset}s）` : ''} ·{' '}
+          {overview.timezone}
+        </span>
+        {!settings.sdk_ready && <Badge tone="amber">阿里云 SDK 未就绪</Badge>}
+        {settings.dry_run && <Badge tone="amber">DRY RUN</Badge>}
+        <span className="spacer" />
+        <span className="mono" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+          <Zap size={11} />
+          {overview.channel === 'dev' ? 'dev' : `v${overview.version}`}
+        </span>
+      </footer>
+
+      {/* 手机端悬浮毛玻璃胶囊底栏 */}
+      {mobileAutoOpen && (
+        <div className="ab-mobile-auto-backdrop" onClick={() => setMobileAutoOpen(false)}>
+          <div className="ab-mobile-auto-menu" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              className={`ab-auto-option tone-keepalive${view === 'automation' && autoTab === 'keepalive' ? ' on' : ''}`}
+              onClick={() => goTo('automation', 'keepalive')}
+            >
+              <HeartPulse size={15} className="ab-auto-icon" />
+              <span className="ab-auto-label">单机保活</span>
+              <span className="ab-auto-count">{overview.keepalives.length}</span>
+            </button>
+            <button
+              type="button"
+              className={`ab-auto-option tone-shift${view === 'automation' && autoTab === 'shift' ? ' on' : ''}`}
+              onClick={() => goTo('automation', 'shift')}
+            >
+              <Repeat size={15} className="ab-auto-icon" />
+              <span className="ab-auto-label">联合换班</span>
+              <span className="ab-auto-count">{overview.groups.length}</span>
+            </button>
+            <button
+              type="button"
+              className={`ab-auto-option tone-balance${view === 'automation' && autoTab === 'balance' ? ' on' : ''}`}
+              onClick={() => goTo('automation', 'balance')}
+            >
+              <Scale size={15} className="ab-auto-icon" />
+              <span className="ab-auto-label">流量均衡</span>
+              <span className="ab-auto-count">{overview.balances?.length ?? 0}</span>
+            </button>
+          </div>
+        </div>
+      )}
+      <nav className="ab-tabbar" aria-label="移动端主导航">
+        {NAV_MAIN.map((item) => {
+          const Icon = item.icon
+          const count = navCount(item.key, overview)
+          return (
+            <button
+              key={item.key}
+              type="button"
+              className={`ab-tab-item${view === item.key ? ' on' : ''}`}
+              onClick={() => {
+                if (item.key === 'automation') {
+                  setMobileAutoOpen((v) => !v)
+                } else {
+                  goTo(item.key)
+                }
+              }}
+            >
+              <Icon size={18} />
+              <span>{item.label}</span>
+              {count > 0 && <span className="ab-tab-badge">{count}</span>}
+            </button>
+          )
+        })}
+      </nav>
+
+      {detailServer && (
+        <NodeDetailModal
+          server={detailServer}
+          owner={owners.get(detailServer.id) ?? detailServer.managed ?? null}
+          busy={busyServer === detailServer.id}
+          refreshing={refreshingServer === detailServer.id}
+          billingBusy={billingServer === detailServer.id}
+          onClose={() => setDetailServerId(null)}
+          onAction={(action) => void serverAction(detailServer.id, action)}
+          onRefresh={() => void refreshServer(detailServer.id)}
+          onBilling={() => void serverBilling(detailServer)}
+          onEdit={() => {
+            setDetailServerId(null)
+            setServerDialog({ open: true, server: detailServer })
+          }}
+          onDelete={() => deleteServer(detailServer)}
+          onReplaceEip={() => replaceEip(detailServer)}
+          onRollbackEip={() => rollbackEip(detailServer)}
+          onReleaseOldEip={() => releaseOldEip(detailServer)}
+          onAddToKeepalive={() => {
+            setDetailServerId(null)
+            if (keepaliveIds.has(detailServer.id)) {
+              toast('这台已经在单机保活里了', 'info')
+              return
+            }
+            openKeepaliveDialog(detailServer)
+          }}
+        />
+      )}
+
+      {/* 指令面板 ⌘K */}
+      <CommandPalette
+        open={cmdOpen}
+        overview={overview}
+        isDark={resolvedDark}
+        onClose={() => setCmdOpen(false)}
+        onNavigate={goTo}
+        onSelectServer={(s) => setDetailServerId(s.id)}
+        onReconcile={() => void reconcile()}
+        onToggleTheme={() => void toggleQuickTheme()}
+      />
 
       {serverDialog.open && (
         <ServerDialog
@@ -1056,13 +1229,11 @@ export default function App() {
       {keepalivePicker && (
         <Modal
           title="加入单机保活"
-          icon={<HeartPulse size={16} style={{ color: 'var(--green)' }} />}
+          icon={<HeartPulse size={16} style={{ color: 'var(--violet)' }} />}
           onClose={() => setKeepalivePicker(false)}
           footer={
             <>
-              <span style={{ fontSize: 12, color: 'var(--muted)' }}>
-                已加入单机保活或换班组的机器是灰的，一台机器只能进一个
-              </span>
+              <span className="foot-note">已加入单机保活或换班组的机器不可重复选择</span>
               <span className="spacer" />
               <button className="btn" onClick={() => setKeepalivePicker(false)}>
                 关闭
@@ -1071,7 +1242,7 @@ export default function App() {
           }
         >
           {overview.servers.length === 0 ? (
-            <div className="hint">还没有实例，先去「实例管理」页添加</div>
+            <div className="hint">还没有实例，先去「实例」页添加</div>
           ) : (
             <div className="server-pick-list">
               {overview.servers.map((server) => {
@@ -1083,7 +1254,6 @@ export default function App() {
                   : inKeepalive
                     ? '已加入单机保活，先移出后再添加'
                     : ''
-                // 归属标签：全量归属表优先（含停用组员），再退回后端 managed
                 const display = owners.get(server.id) ?? server.managed ?? null
                 return (
                   <button

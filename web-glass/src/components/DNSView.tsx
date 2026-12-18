@@ -46,7 +46,7 @@ type Props = {
 const STATE_META: Record<DnsRecord['state'], { tone: Tone; text: string }> = {
   unbound: { tone: 'gray', text: '未绑定' },
   idle: { tone: 'amber', text: '目标未运行' },
-  pending: { tone: 'amber', text: '待同步' },
+  pending: { tone: 'blue', text: '待同步' },
   synced: { tone: 'green', text: '已同步' },
   error: { tone: 'red', text: '同步失败' },
 }
@@ -424,7 +424,16 @@ export default function DNSView({
           </Empty>
         </div>
       ) : (
-        <div className="dns-list">
+        <div className="dns-list dns-table-list">
+          <div className="dns-list-head" aria-hidden="true">
+            <span>域名</span>
+            <span>状态</span>
+            <span>绑定目标</span>
+            <span>当前指向</span>
+            <span>解析 IP</span>
+            <span style={{ textAlign: 'right' }}>最近同步</span>
+            <span style={{ textAlign: 'right' }}>操作</span>
+          </div>
           {dns.records.map((record) => {
             const meta = STATE_META[record.state]
             const working = busy === record.record
@@ -462,35 +471,20 @@ export default function DNSView({
                   setOverRecord(null)
                 }}
               >
-                <div className="dns-row-head">
+                <div className="dns-col-domain">
                   <GripVertical size={13} className="drag-handle" aria-hidden />
                   <Globe2 size={15} style={{ color: 'var(--accent)', flex: 'none' }} />
-                  <code className="dns-name">{record.record}</code>
+                  <code className="dns-name" title={record.record}>{record.record}</code>
+                  {dns.proxied && <span className="dns-tag">CDN</span>}
+                </div>
+
+                <div className="dns-col-status">
                   <Badge tone={meta.tone} dot>
                     {meta.text}
                   </Badge>
-                  {dns.proxied && <span className="dns-tag">CDN 代理</span>}
-                  <div className="dns-row-actions">
-                    <button
-                      className="btn ghost icon sm"
-                      title="立即同步这条记录"
-                      disabled={!dns.enabled || working || !target}
-                      onClick={() => onSync(record.record)}
-                    >
-                      {working ? <LoaderCircle size={13} className="spin" /> : <RefreshCw size={13} />}
-                    </button>
-                    <button
-                      className="btn ghost icon sm"
-                      title="删除记录名（不会删 Cloudflare 上的记录）"
-                      onClick={() => onRemoveRecord(record.record)}
-                    >
-                      <Trash2 size={13} style={{ color: 'var(--red)' }} />
-                    </button>
-                  </div>
                 </div>
 
                 <div className="dns-bind">
-                  <label htmlFor={`bind-${record.record}`}>绑定到</label>
                   <BindPicker
                     id={`bind-${record.record}`}
                     value={encode(record)}
@@ -503,30 +497,20 @@ export default function DNSView({
                   />
                 </div>
 
-                <div className="dns-meta">
+                <div className="dns-col-target">
                   {target ? (
                     <span className="dns-target">
-                      {/* 图标和实例管理说同一件事：换班组=品牌绿、均衡组=蓝、保活=紫，
-                          没归属的机器（闲散手动）=手掌，颜色跟这行文字一样是中性灰。
-                          颜色由全局 .owner-icon-* 那四条给，组件本身只挑图标。 */}
                       <OwnerIcon
                         kind={
                           target.kind === 'group'
                             ? 'shift'
                             : target.kind === 'balance'
                               ? 'balance'
-                              : /* 单台机器看它的真实归属：编在组里就是组的颜色，
-                                   没归属就是手掌（ownerIcon 对空值返回 'free'） */
-                                ownerIcon(owners.get(target.id))
+                              : ownerIcon(owners.get(target.id))
                         }
-                        size={11}
+                        size={12}
                       />
-                      {/* 名字单独包一层：这一层负责省略号截断。以前名字是裸文本节点，
-                          截断不了，只能整行换行，同排卡片就一高一低。
-                          这里不再放「运行中 / 未运行」胶囊：卡片第一行的状态徽标
-                          （未绑定 / 目标未运行 / 待同步 / 已同步 / 同步失败）已经说清了
-                          目标在不在，同一个信息写两遍反而抢这一行的位置。 */}
-                      <span className="dns-target-text">
+                      <span className="dns-target-text" title={target.label}>
                         {target.kind === 'group'
                           ? `换班组「${target.label}」`
                           : target.kind === 'balance'
@@ -538,24 +522,43 @@ export default function DNSView({
                       </span>
                     </span>
                   ) : (
-                    <span className="dns-target muted">没绑任何机器，同步时直接跳过</span>
-                  )}
-
-                  <span className="dns-ip">
-                    解析到
-                    <code>{record.last_ip || '—'}</code>
-                    {record.desired_ip && record.desired_ip !== record.last_ip && (
-                      <>
-                        <ArrowRight size={11} />
-                        <code className="want">{record.desired_ip}</code>
-                      </>
-                    )}
-                  </span>
-                  <span className="dns-time">{lastSyncText(record.last_at)}</span>
-                  {record.last_status && record.state === 'error' && (
-                    <span className="dns-error">{record.last_status}</span>
+                    <span className="dns-target muted">未绑定</span>
                   )}
                 </div>
+
+                <div className="dns-ip">
+                  <code>{record.last_ip || '—'}</code>
+                  {record.desired_ip && record.desired_ip !== record.last_ip && (
+                    <>
+                      <ArrowRight size={11} />
+                      <code className="want">{record.desired_ip}</code>
+                    </>
+                  )}
+                </div>
+
+                <div className="dns-time">{lastSyncText(record.last_at)}</div>
+
+                <div className="dns-row-actions">
+                  <button
+                    className="btn ghost icon sm"
+                    title="立即同步这条记录"
+                    disabled={!dns.enabled || working || !target}
+                    onClick={() => onSync(record.record)}
+                  >
+                    {working ? <LoaderCircle size={13} className="spin" /> : <RefreshCw size={13} />}
+                  </button>
+                  <button
+                    className="btn ghost icon sm"
+                    title="删除记录名（不会删 Cloudflare 上的记录）"
+                    onClick={() => onRemoveRecord(record.record)}
+                  >
+                    <Trash2 size={13} style={{ color: 'var(--red)' }} />
+                  </button>
+                </div>
+
+                {record.last_status && record.state === 'error' && (
+                  <div className="dns-error">{record.last_status}</div>
+                )}
               </div>
             )
           })}
