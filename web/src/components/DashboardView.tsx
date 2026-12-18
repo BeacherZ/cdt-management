@@ -24,6 +24,7 @@ import type { EventItem, Overview } from '../types'
 import { clockText, timeAgo } from '../time'
 import { regionLabel } from '../regions'
 import { ownerBase, ownerIcon, ownerLabel } from '../owners'
+import { useMask } from '../privacy'
 import { Badge, Empty, Meter, OwnerIcon, Ring, money, statusLabel, statusTone } from './ui'
 
 const EVENT_ICON: Record<string, typeof Info> = {
@@ -76,6 +77,7 @@ export default function DashboardView({
   onSelectServer: (server: Overview['servers'][number]) => void
 }) {
   const [eventCount, setEventCount] = useState(RECENT_EVENT_PAGE)
+  const mask = useMask()
   const running = overview.servers.filter((server) => server.instance_status === 'Running').length
   const runningPct = overview.servers.length ? (running / overview.servers.length) * 100 : 0
   const runningTone: 'health-good' | 'health-warn' | 'health-bad' =
@@ -278,8 +280,8 @@ export default function DashboardView({
                               {server.label}
                             </span>
                           </div>
-                          <span className="inst-id" title={`实例 ID：${server.instance_id}`}>
-                            {server.instance_id}
+                          <span className="inst-id" title={`实例 ID：${mask.id(server.instance_id)}`}>
+                            {mask.id(server.instance_id)}
                           </span>
                         </div>
                       </td>
@@ -292,7 +294,9 @@ export default function DashboardView({
                         </span>
                       </td>
                       <td data-label="IP">
-                        <span className="addr-chip">{server.public_ip || '无公网 IP'}</span>
+                        <span className="addr-chip">
+                          {server.public_ip ? mask.ip(server.public_ip) : '无公网 IP'}
+                        </span>
                       </td>
                       {/* 「当班」跟在归属后面：它描述的是这台机器在换班组里的角色，
                           挂在别名后面反而像实例名的一部分 */}

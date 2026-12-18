@@ -13,6 +13,7 @@ import {
   Sun,
 } from 'lucide-react'
 import type { Overview, Server } from '../types'
+import { useMask } from '../privacy'
 
 type CmdItem = {
   id: string
@@ -44,6 +45,7 @@ export default function CommandPalette({
 }) {
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
+  const mask = useMask()
   const inputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -78,7 +80,7 @@ export default function CommandPalette({
         id: `srv-${s.id}`,
         group: '节点',
         label: s.label,
-        sub: `${s.public_ip || '无公网IP'} · ${s.instance_status === 'Running' ? '运行中' : '已停机'}`,
+        sub: `${s.public_ip ? mask.ip(s.public_ip) : '无公网IP'} · ${s.instance_status === 'Running' ? '运行中' : '已停机'}`,
         icon: ServerIcon,
         run: () => onSelectServer(s),
       })
@@ -88,8 +90,8 @@ export default function CommandPalette({
       list.push({
         id: `dns-${r.record}`,
         group: 'DNS 记录',
-        label: r.record,
-        sub: r.last_ip || '未同步',
+        label: mask.domain(r.record),
+        sub: r.last_ip ? mask.ip(r.last_ip) : '未同步',
         icon: Globe2,
         run: () => onNavigate('dns'),
       })
@@ -103,7 +105,7 @@ export default function CommandPalette({
         (item.sub && item.sub.toLowerCase().includes(q)) ||
         item.group.toLowerCase().includes(q),
     )
-  }, [overview, isDark, query, onNavigate, onSelectServer, onReconcile, onToggleTheme])
+  }, [overview, isDark, query, mask, onNavigate, onSelectServer, onReconcile, onToggleTheme])
 
   useEffect(() => {
     setActive(0)

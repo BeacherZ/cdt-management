@@ -332,6 +332,7 @@ export type Settings = {
   admin_username: string
   theme: ThemeMode
   skin: SkinMode
+  privacy_mask?: boolean
   timezone: string
   /** 面板对外的根地址，给流量探针拼一键命令用；留空按当前访问地址自动判断 */
   public_url: string

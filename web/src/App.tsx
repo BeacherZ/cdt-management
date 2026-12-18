@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ChevronDown,
+  Eye,
+  EyeOff,
   Gauge,
   Globe2,
   HeartPulse,
@@ -50,6 +52,7 @@ import { Badge, Modal, OwnerIcon } from './components/ui'
 import { ownerIcon, ownerLabel, ownerTone } from './owners'
 import { syncClock } from './time'
 import { applyTheme, resolveTheme, watchSystemTheme } from './theme'
+import { PrivacyProvider } from './privacy'
 
 type Phase = 'loading' | 'setup' | 'login' | 'ready' | 'fatal'
 type View = 'dashboard' | 'servers' | 'automation' | 'dns' | 'settings'
@@ -171,6 +174,7 @@ export default function App() {
   const [busyKeepalive, setBusyKeepalive] = useState<number | null>(null)
   const [stale, setStale] = useState(false)
   const [resolvedDark, setResolvedDark] = useState(false)
+  const [privacyMode, setPrivacyMode] = useState(false)
   const polling = useRef<number | null>(null)
   const pollingBusy = useRef(false)
   const failedRounds = useRef(0)
@@ -253,6 +257,12 @@ export default function App() {
   }, [view])
 
   useEffect(() => {
+    if (phase === 'ready' && settings) {
+      setPrivacyMode(Boolean(settings.privacy_mask))
+    }
+  }, [phase, settings?.privacy_mask])
+
+  useEffect(() => {
     return () => {
       if (autoMenuTimer.current) window.clearTimeout(autoMenuTimer.current)
     }
@@ -317,6 +327,18 @@ export default function App() {
     setSettings((cur) => (cur ? { ...cur, theme: next } : cur))
     try {
       await post('/api/v1/settings', { theme: next })
+    } catch {
+      // 后端保存失败不打断当前视觉切换
+    }
+  }
+
+  async function togglePrivacyMask() {
+    const next = !privacyMode
+    setPrivacyMode(next)
+    setSettings((cur) => (cur ? { ...cur, privacy_mask: next } : cur))
+    toast(next ? '隐私打码已开启' : '隐私打码已关闭', 'info')
+    try {
+      await post('/api/v1/settings', { privacy_mask: next })
     } catch {
       // 后端保存失败不打断当前视觉切换
     }
@@ -796,6 +818,7 @@ export default function App() {
   }
 
   return (
+    <PrivacyProvider masked={privacyMode}>
     <div className="ab-shell">
       {/* 顶部居中悬浮毛玻璃胶囊导航 */}
       <div className="ab-nav-wrap">
@@ -807,7 +830,7 @@ export default function App() {
             onClick={() => goTo('dashboard')}
           >
             <div className="brand-mark">
-              <Repeat size={16} />
+              <Repeat size={18} />
             </div>
             <div className="brand-text">
               <strong>{overview.brand}</strong>
@@ -915,8 +938,8 @@ export default function App() {
               title="搜索实例、域名或执行快捷操作 (Ctrl+K)"
               onClick={() => setCmdOpen(true)}
             >
-              <Search size={14} />
-              <span className="ab-cmd-label">搜索或指令…</span>
+              <Search size={13} />
+              <span className="ab-cmd-label">搜索</span>
               <span className="ab-cmd-kbd">⌘K</span>
             </button>
 
@@ -937,6 +960,16 @@ export default function App() {
               onClick={() => void toggleQuickTheme()}
             >
               {resolvedDark ? <Sun size={15} /> : <Moon size={15} />}
+            </button>
+
+            <button
+              type="button"
+              className={`ab-icon-btn${privacyMode ? ' on' : ''}`}
+              title={privacyMode ? '关闭隐私打码' : '开启隐私打码（实例 ID / IP / 域名以 * 脱敏）'}
+              aria-pressed={privacyMode}
+              onClick={() => void togglePrivacyMask()}
+            >
+              {privacyMode ? <EyeOff size={15} /> : <Eye size={15} />}
             </button>
 
             <button
@@ -1341,5 +1374,6 @@ export default function App() {
         ))}
       </div>
     </div>
+    </PrivacyProvider>
   )
 }

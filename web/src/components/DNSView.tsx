@@ -22,6 +22,7 @@ import type {
 } from '../types'
 import { timeAgo } from '../time'
 import { ownerIcon, type OwnerKind } from '../owners'
+import { useMask } from '../privacy'
 import { Badge, Empty, OwnerIcon, type Tone } from './ui'
 
 type Props = {
@@ -246,6 +247,7 @@ export default function DNSView({
   onOpenSettings,
 }: Props) {
   const [adding, setAdding] = useState(false)
+  const mask = useMask()
   const [draft, setDraft] = useState('')
   const [saving, setSaving] = useState(false)
   // 拖拽排序：记录当前被拖的记录名与悬停目标，用于视觉反馈与松手换位
@@ -474,7 +476,9 @@ export default function DNSView({
                 <div className="dns-col-domain">
                   <GripVertical size={13} className="drag-handle" aria-hidden />
                   <Globe2 size={15} style={{ color: 'var(--accent)', flex: 'none' }} />
-                  <code className="dns-name" title={record.record}>{record.record}</code>
+                  <code className="dns-name" title={mask.domain(record.record)}>
+                    {mask.domain(record.record)}
+                  </code>
                   {dns.proxied && <span className="dns-tag">CDN</span>}
                 </div>
 
@@ -527,11 +531,11 @@ export default function DNSView({
                 </div>
 
                 <div className="dns-ip">
-                  <code>{record.last_ip || '—'}</code>
+                  <code>{record.last_ip ? mask.ip(record.last_ip) : '—'}</code>
                   {record.desired_ip && record.desired_ip !== record.last_ip && (
                     <>
                       <ArrowRight size={11} />
-                      <code className="want">{record.desired_ip}</code>
+                      <code className="want">{mask.ip(record.desired_ip)}</code>
                     </>
                   )}
                 </div>

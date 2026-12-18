@@ -207,7 +207,7 @@ SETTING_LABELS = {
 }
 
 # 内部状态键不算「本次改动」，别让它们出现在事件摘要里
-SETTING_LABELS_SKIP = {"session_epoch", "initialized"}
+SETTING_LABELS_SKIP = {"session_epoch", "initialized", "privacy_mask"}
 
 
 def _setting_labels(keys: list[str]) -> str:
@@ -1538,6 +1538,8 @@ def register(app: FastAPI) -> None:
             # 皮肤：classic（绿色沉浸）/ glass（蓝色玻璃）。未配置默认 classic，
             # 老版本升级上来的库不会突然变成另一套 UI
             "skin": config.get("skin") or "classic",
+            # 隐私打码：实例 ID / IP / 域名以 * 脱敏，默认关闭
+            "privacy_mask": config.get("privacy_mask") == "1",
             "timezone": config.get("timezone"),
             "traffic_threshold_pct": config.get("traffic_threshold_pct"),
             "reconcile_interval": config.get("reconcile_interval"),
@@ -1639,6 +1641,7 @@ def register(app: FastAPI) -> None:
             if text not in ("classic", "glass"):
                 raise ValueError("皮肤只能是 classic / glass")
             updates["skin"] = text
+        put_bool("privacy_mask", payload.get("privacy_mask"))
         if payload.get("traffic_threshold_pct") is not None:
             percent = _as_int(payload["traffic_threshold_pct"], "流量阈值百分比")
             if not 50 <= percent <= 100:

@@ -24,6 +24,7 @@ import type { EventItem, Overview } from '../types'
 import { clockText, timeAgo } from '../time'
 import { regionLabel } from '../regions'
 import { ownerBase, ownerIcon, ownerLabel } from '../owners'
+import { useMask } from '../privacy'
 import { Badge, Empty, Meter, OwnerIcon, Ring, money, statusLabel, statusTone } from './ui'
 
 const EVENT_ICON: Record<string, typeof Info> = {
@@ -77,6 +78,7 @@ export default function DashboardView({
 }) {
   // 后端一次给最近 20 条，先露 8 条，剩下的点「显示更多事件」再展开
   const [eventCount, setEventCount] = useState(RECENT_EVENT_PAGE)
+  const mask = useMask()
   const running = overview.servers.filter((server) => server.instance_status === 'Running').length
   // 实例环按「运行中占比」分健康度色档（越高越健康）：≥80% 绿、≥50% 黄、其余红。
   // 三档直接复用流量进度条那套渐变（health-*），不再用 --amber 那种暗土黄。
@@ -283,8 +285,8 @@ export default function DashboardView({
                               {server.label}
                             </span>
                           </div>
-                          <span className="inst-id" title={`实例 ID：${server.instance_id}`}>
-                            {server.instance_id}
+                          <span className="inst-id" title={`实例 ID：${mask.id(server.instance_id)}`}>
+                            {mask.id(server.instance_id)}
                           </span>
                         </div>
                       </td>
@@ -297,7 +299,9 @@ export default function DashboardView({
                         </span>
                       </td>
                       <td data-label="IP">
-                        <span className="addr-chip">{server.public_ip || '无公网 IP'}</span>
+                        <span className="addr-chip">
+                          {server.public_ip ? mask.ip(server.public_ip) : '无公网 IP'}
+                        </span>
                       </td>
                       {/* 「当班」跟在归属后面：它描述的是这台机器在换班组里的角色，
                           挂在别名后面反而像实例名的一部分 */}

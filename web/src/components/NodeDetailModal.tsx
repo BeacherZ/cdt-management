@@ -14,6 +14,7 @@ import {
   RotateCcw,
   Server as ServerIcon,
   Square,
+  StickyNote,
   Trash2,
   Wallet,
 } from 'lucide-react'
@@ -21,6 +22,7 @@ import type { Managed, Server } from '../types'
 import { ownerActionHint, ownerIcon, ownerLabel, ownerManualFree, ownerTone } from '../owners'
 import { regionLabel } from '../regions'
 import { timeAgo } from '../time'
+import { useMask } from '../privacy'
 import { Badge, Meter, Modal, OwnerIcon, gb, money, statusLabel, statusTone } from './ui'
 
 export default function NodeDetailModal({
@@ -57,6 +59,7 @@ export default function NodeDetailModal({
   onAddToKeepalive: () => void
 }) {
   const [copied, setCopied] = useState(false)
+  const mask = useMask()
   const running = server.instance_status === 'Running'
   const eipPending = Boolean(server.eip?.pending)
   const locked = eipPending || !ownerManualFree(owner)
@@ -93,7 +96,7 @@ export default function NodeDetailModal({
       onClose={onClose}
       footer={
         <>
-          <button type="button" className="btn ghost danger sm" onClick={onDelete}>
+          <button type="button" className="btn sm nd-del-btn" onClick={onDelete}>
             <Trash2 size={13} /> 删除实例
           </button>
           <span className="spacer" />
@@ -108,7 +111,7 @@ export default function NodeDetailModal({
         </>
       }
     >
-      <div className="nd-hero">
+      <div className={`nd-hero${running ? ' is-live' : ''}`}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <Badge tone={statusTone(server.instance_status)} pulse={running}>
             {statusLabel(server.instance_status, server.stopped_mode)}
@@ -142,27 +145,27 @@ export default function NodeDetailModal({
         </div>
       </div>
 
-      <div className="nd-grid nd-grid-4">
-        <div className="nd-kv">
+      <div className="nd-meta-strip">
+        <div className="nd-meta-cell">
           <span className="nd-kv-label">实例 ID</span>
-          <span className="nd-kv-val mono" title={server.instance_id}>
-            {server.instance_id || '—'}
+          <span className="nd-kv-val mono" title={mask.id(server.instance_id)}>
+            {server.instance_id ? mask.id(server.instance_id) : '—'}
           </span>
         </div>
-        <div className="nd-kv">
+        <div className="nd-meta-cell">
           <span className="nd-kv-label">地域 / 站点</span>
           <span className="nd-kv-val" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-            <MapPin size={11} style={{ color: 'var(--muted)' }} />
+            <MapPin size={11} style={{ color: 'var(--muted)', flexShrink: 0 }} />
             {regionLabel(server.region_id)} · {server.site === 'international' ? '国际' : '国内'}
           </span>
         </div>
-        <div className="nd-kv">
+        <div className="nd-meta-cell">
           <span className="nd-kv-label">停机模式</span>
           <span className="nd-kv-val">
             {server.stop_mode === 'StopCharging' ? '节省停机' : '普通停机'}
           </span>
         </div>
-        <div className="nd-kv">
+        <div className="nd-meta-cell">
           <span className="nd-kv-label">最近同步</span>
           <span className="nd-kv-val mono">
             {server.status_checked_at ? timeAgo(server.status_checked_at) : '未同步'}
@@ -250,7 +253,7 @@ export default function NodeDetailModal({
                     window.setTimeout(() => setCopied(false), 1400)
                   }}
                 >
-                  <span>{server.public_ip}</span>
+                  <span>{mask.ip(server.public_ip)}</span>
                   {copied ? (
                     <Check size={11} style={{ color: 'var(--green)', flexShrink: 0 }} />
                   ) : (
@@ -267,17 +270,17 @@ export default function NodeDetailModal({
               <span className="nd-kv-label">绑定域名</span>
               <span
                 className="nd-kv-val mono"
-                title={server.dns_record || undefined}
+                title={server.dns_record ? mask.domain(server.dns_record) : undefined}
                 style={!server.dns_record ? { color: 'var(--muted)', fontWeight: 450 } : undefined}
               >
-                {server.dns_record || '未绑定 DDNS'}
+                {server.dns_record ? mask.domain(server.dns_record) : '未绑定 DDNS'}
               </span>
             </div>
           </div>
 
           {server.eip?.old_kept && (
             <div className="eip-kept-row">
-              <span className="eip-kept-text">旧 IP：{server.eip.old_ip}</span>
+              <span className="eip-kept-text">旧 IP：{mask.ip(server.eip.old_ip)}</span>
               <div style={{ display: 'inline-flex', gap: 6 }}>
                 <button type="button" className="btn sm" onClick={onRollbackEip}>
                   回退
@@ -322,9 +325,10 @@ export default function NodeDetailModal({
       </div>
 
       {server.remark && (
-        <div className="nd-section" style={{ marginTop: 10 }}>
-          <div className="nd-section-head">备注</div>
-          <div className="hint">{server.remark}</div>
+        <div className="nd-remark">
+          <StickyNote size={13} style={{ color: 'var(--muted)', flexShrink: 0 }} />
+          <span className="nd-remark-label">备注</span>
+          <span className="nd-remark-text">{server.remark}</span>
         </div>
       )}
     </Modal>

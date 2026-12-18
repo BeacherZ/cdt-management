@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { ArrowRight, Clock3, Globe2, LoaderCircle, Pencil, Plus, Repeat, Trash2, Zap } from 'lucide-react'
 import type { ShiftGroup, ShiftMember } from '../types'
 import { currentTs } from '../time'
+import { useMask } from '../privacy'
 import { Badge, Empty, Meter, groupStatePulse, groupStateTone, hoursText, statusLabel, statusTone } from './ui'
 
 type Props = {
@@ -128,6 +129,7 @@ export default function ShiftView({
   // 时间基准用后端时钟（currentTs）：同步点 + 浏览器流逝的时间，
   // 用户把本机时间调错、人在别的时区，倒计时都还是对的。
   const [, setTick] = useState(0)
+  const mask = useMask()
   useEffect(() => {
     const timer = window.setInterval(() => setTick((value) => value + 1), 1000)
     return () => window.clearInterval(timer)
@@ -289,7 +291,7 @@ export default function ShiftView({
                       DDNS
                       <span className="dns-chip">
                         <Globe2 size={10} />
-                        <span className="dns-chip-text">{group.ddns_record}</span>
+                        <span className="dns-chip-text">{mask.domain(group.ddns_record)}</span>
                       </span>
                     </span>
                   )}
@@ -346,14 +348,14 @@ export default function ShiftView({
                             <Badge tone={statusTone(server.instance_status)}>
                               {statusLabel(server.instance_status, server.stopped_mode)}
                             </Badge>
-                            <code>{server.instance_id || '未填实例'}</code>
+                            <code>{server.instance_id ? mask.id(server.instance_id) : '未填实例'}</code>
                           </div>
                         </div>
                         <div className="slot-side">
                           {member.is_duty && <span className="duty-tag">当班</span>}
                           <div className="slot-ip">
                             <span className="addr-chip" title="公网 IP">
-                              {server.public_ip || '无公网 IP'}
+                              {server.public_ip ? mask.ip(server.public_ip) : '无公网 IP'}
                             </span>
                           </div>
                           <Meter
