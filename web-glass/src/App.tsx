@@ -10,6 +10,7 @@ import {
   LoaderCircle,
   LogOut,
   Moon,
+  MoreHorizontal,
   RefreshCw,
   Repeat,
   Scale,
@@ -17,7 +18,6 @@ import {
   Server as ServerIcon,
   Settings as SettingsIcon,
   Sun,
-  Workflow,
   Zap,
 } from 'lucide-react'
 import { APIError, SLOW_TIMEOUT_MS, api, del, post } from './api'
@@ -75,7 +75,7 @@ const NAV_MAIN: { key: Exclude<View, 'settings'>; label: string; hint: string; i
   { key: 'dashboard', label: '总览', hint: '运行状态与事件', icon: Gauge },
   { key: 'servers', label: '实例', hint: '全部实例与流量', icon: ServerIcon },
   { key: 'dns', label: '解析', hint: 'DNS 解析记录与绑定', icon: Globe2 },
-  { key: 'automation', label: '自动化', hint: '单机保活 / 联合换班 / 流量均衡', icon: Workflow },
+  { key: 'automation', label: '自动化', hint: '单机保活 / 联合换班 / 流量均衡', icon: Zap },
 ]
 
 function ownerMap(overview: Overview): Map<number, Managed> {
@@ -149,6 +149,8 @@ export default function App() {
   const [cmdOpen, setCmdOpen] = useState(false)
   const [autoMenuOpen, setAutoMenuOpen] = useState(false)
   const [mobileAutoOpen, setMobileAutoOpen] = useState(false)
+  const [mobileToolsOpen, setMobileToolsOpen] = useState(false)
+  const mobileToolsRef = useRef<HTMLDivElement | null>(null)
   const autoMenuTimer = useRef<number | null>(null)
   const [busyBalance, setBusyBalance] = useState<number | null>(null)
   const [balanceDialog, setBalanceDialog] = useState<{ open: boolean; group: BalanceGroup | null }>({
@@ -261,6 +263,24 @@ export default function App() {
       setPrivacyMode(Boolean(settings.privacy_mask))
     }
   }, [phase, settings?.privacy_mask])
+
+  useEffect(() => {
+    if (!mobileToolsOpen) return
+    const onDown = (e: MouseEvent) => {
+      if (mobileToolsRef.current && !mobileToolsRef.current.contains(e.target as Node)) {
+        setMobileToolsOpen(false)
+      }
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileToolsOpen(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [mobileToolsOpen])
 
   useEffect(() => {
     return () => {
@@ -729,6 +749,7 @@ export default function App() {
   function goTo(next: View, nextAutoTab?: AutoTab) {
     setAutoMenuOpen(false)
     setMobileAutoOpen(false)
+    setMobileToolsOpen(false)
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur()
     }
@@ -887,7 +908,7 @@ export default function App() {
                       aria-expanded={autoMenuOpen}
                       aria-current={view === item.key ? 'page' : undefined}
                     >
-                      <Icon size={14} />
+                      <Icon size={14} className={`ab-nav-icon nav-${item.key}`} />
                       <span>{item.label}</span>
                       {count > 0 && <span className="ab-nav-count">{count}</span>}
                       <ChevronDown size={12} className="ab-nav-caret" />
@@ -923,7 +944,7 @@ export default function App() {
                   aria-current={view === item.key ? 'page' : undefined}
                   onClick={() => goTo(item.key)}
                 >
-                  <Icon size={14} />
+                  <Icon size={14} className={`ab-nav-icon nav-${item.key}`} />
                   <span>{item.label}</span>
                   {count > 0 && <span className="ab-nav-count">{count}</span>}
                 </button>
@@ -932,45 +953,125 @@ export default function App() {
           </nav>
 
           <div className="ab-tools">
-            <button
-              type="button"
-              className="ab-cmd-btn"
-              title="搜索实例、域名或执行快捷操作 (Ctrl+K)"
-              onClick={() => setCmdOpen(true)}
-            >
-              <Search size={13} />
-              <span className="ab-cmd-label">搜索</span>
-              <span className="ab-cmd-kbd">⌘K</span>
-            </button>
+            <div className="ab-tools-extra">
+              <button
+                type="button"
+                className="ab-cmd-btn"
+                title="搜索实例、域名或执行快捷操作 (Ctrl+K)"
+                onClick={() => setCmdOpen(true)}
+              >
+                <Search size={13} />
+                <span className="ab-cmd-label">搜索</span>
+                <span className="ab-cmd-kbd">⌘K</span>
+              </button>
 
-            <button
-              type="button"
-              className="ab-icon-btn"
-              title="立即同步"
-              disabled={reconciling}
-              onClick={reconcile}
-            >
-              {reconciling ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={15} />}
-            </button>
+              <button
+                type="button"
+                className="ab-icon-btn"
+                title="立即同步"
+                disabled={reconciling}
+                onClick={reconcile}
+              >
+                {reconciling ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={15} />}
+              </button>
 
-            <button
-              type="button"
-              className="ab-icon-btn"
-              title={resolvedDark ? '切换浅色模式' : '切换深色模式'}
-              onClick={() => void toggleQuickTheme()}
-            >
-              {resolvedDark ? <Sun size={15} /> : <Moon size={15} />}
-            </button>
+              <button
+                type="button"
+                className="ab-icon-btn"
+                title={resolvedDark ? '切换浅色模式' : '切换深色模式'}
+                onClick={() => void toggleQuickTheme()}
+              >
+                {resolvedDark ? <Sun size={15} /> : <Moon size={15} />}
+              </button>
 
-            <button
-              type="button"
-              className={`ab-icon-btn${privacyMode ? ' on' : ''}`}
-              title={privacyMode ? '关闭隐私打码' : '开启隐私打码（实例 ID / IP / 域名以 * 脱敏）'}
-              aria-pressed={privacyMode}
-              onClick={() => void togglePrivacyMask()}
-            >
-              {privacyMode ? <EyeOff size={15} /> : <Eye size={15} />}
-            </button>
+              <button
+                type="button"
+                className={`ab-icon-btn${privacyMode ? ' on' : ''}`}
+                title={privacyMode ? '关闭隐私打码' : '开启隐私打码（实例 ID / IP / 域名以 * 脱敏）'}
+                aria-pressed={privacyMode}
+                onClick={() => void togglePrivacyMask()}
+              >
+                {privacyMode ? <EyeOff size={15} /> : <Eye size={15} />}
+              </button>
+            </div>
+
+            <div className="ab-mobile-more-wrap" ref={mobileToolsRef}>
+              <button
+                type="button"
+                className={`ab-icon-btn ab-mobile-more-btn${mobileToolsOpen || privacyMode ? ' on' : ''}`}
+                title="更多工具"
+                aria-haspopup="menu"
+                aria-expanded={mobileToolsOpen}
+                onClick={() => setMobileToolsOpen((v) => !v)}
+              >
+                <MoreHorizontal size={16} />
+              </button>
+              {mobileToolsOpen && (
+                <div className="ab-mobile-tools-menu" role="menu" aria-label="快捷工具">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="ab-auto-option"
+                    onClick={() => {
+                      setMobileToolsOpen(false)
+                      setCmdOpen(true)
+                    }}
+                  >
+                    <Search size={14} className="ab-auto-icon" />
+                    <span className="ab-auto-label">搜索</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="ab-auto-option"
+                    disabled={reconciling}
+                    onClick={() => {
+                      setMobileToolsOpen(false)
+                      void reconcile()
+                    }}
+                  >
+                    {reconciling ? (
+                      <LoaderCircle size={14} className="ab-auto-icon spin" />
+                    ) : (
+                      <RefreshCw size={14} className="ab-auto-icon" />
+                    )}
+                    <span className="ab-auto-label">立即同步</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="ab-auto-option"
+                    onClick={() => {
+                      setMobileToolsOpen(false)
+                      void toggleQuickTheme()
+                    }}
+                  >
+                    {resolvedDark ? (
+                      <Sun size={14} className="ab-auto-icon" />
+                    ) : (
+                      <Moon size={14} className="ab-auto-icon" />
+                    )}
+                    <span className="ab-auto-label">{resolvedDark ? '切换浅色' : '切换深色'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={`ab-auto-option${privacyMode ? ' on' : ''}`}
+                    onClick={() => {
+                      setMobileToolsOpen(false)
+                      void togglePrivacyMask()
+                    }}
+                  >
+                    {privacyMode ? (
+                      <EyeOff size={14} className="ab-auto-icon" />
+                    ) : (
+                      <Eye size={14} className="ab-auto-icon" />
+                    )}
+                    <span className="ab-auto-label">{privacyMode ? '关闭打码' : '隐私打码'}</span>
+                  </button>
+                </div>
+              )}
+            </div>
 
             <button
               type="button"
@@ -1170,7 +1271,7 @@ export default function App() {
                 }
               }}
             >
-              <Icon size={18} />
+              <Icon size={18} className={`ab-nav-icon nav-${item.key}`} />
               <span>{item.label}</span>
               {count > 0 && <span className="ab-tab-badge">{count}</span>}
             </button>

@@ -83,20 +83,19 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  height: 36px;
-  padding: 0 15px;
+  height: 34px;
+  padding: 0 14px;
   border-radius: 999px;
   border: 0;
   background: transparent;
   color: var(--muted);
   font-size: 13.5px;
-  font-weight: 520;
+  font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
   transition:
     background var(--t-fast) var(--ease),
-    color var(--t-fast) var(--ease),
-    box-shadow var(--t-fast) var(--ease);
+    color var(--t-fast) var(--ease);
 }
 
 .ab-nav-item:not(.on):hover {
@@ -131,11 +130,55 @@
   color: #fff;
 }
 
+.ab-nav-icon {
+  flex-shrink: 0;
+}
+
 .ab-tools {
   justify-self: end;
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+.ab-tools-extra {
+  display: contents;
+}
+
+.ab-mobile-more-wrap {
+  display: none;
+  position: relative;
+}
+
+.ab-mobile-tools-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  min-width: 150px;
+  padding: 6px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--panel-solid) 96%, transparent);
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-2);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 60;
+  transform-origin: top right;
+  animation: ab-drop-down 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes ab-drop-down {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
 .ab-cmd-btn {
@@ -576,6 +619,13 @@
     gap: 4px;
     flex-shrink: 0;
   }
+  .ab-tools-extra {
+    display: none;
+  }
+  .ab-mobile-more-wrap {
+    display: inline-flex;
+    align-items: center;
+  }
   .ab-cmd-btn,
   .ab-icon-btn {
     width: 34px;
@@ -629,8 +679,7 @@
     cursor: pointer;
     transition:
       background var(--t-fast) var(--ease),
-      color var(--t-fast) var(--ease),
-      box-shadow var(--t-fast) var(--ease);
+      color var(--t-fast) var(--ease);
   }
 
   .ab-tab-item.on {
