@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { ArrowRight, LoaderCircle, LockKeyhole, ShieldCheck, TriangleAlert, UserCog } from 'lucide-react'
+import { ArrowRight, KeyRound, LoaderCircle, LockKeyhole, ShieldCheck, TriangleAlert, UserCog } from 'lucide-react'
 import { post } from '../api'
 
 type Props = {
@@ -12,6 +12,8 @@ export default function Auth({ mode, brand, onDone }: Props) {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
+  const [need2fa, setNeed2fa] = useState(false)
+  const [totpCode, setTotpCode] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -32,10 +34,20 @@ export default function Auth({ mode, brand, onDone }: Props) {
     try {
       if (mode === 'setup') {
         await post('/api/v1/setup', { username, password })
+        onDone()
       } else {
-        await post('/api/v1/auth/login', { username, password })
+        const res = await post<{ ok?: boolean; require_2fa?: boolean }>('/api/v1/auth/login', {
+          username,
+          password,
+          totp_code: need2fa ? totpCode.trim() : '',
+        })
+        if (res.require_2fa) {
+          setNeed2fa(true)
+          setTotpCode('')
+          return
+        }
+        onDone()
       }
-      onDone()
     } catch (err) {
       setError(err instanceof Error ? err.message : '操作失败')
     } finally {
@@ -67,50 +79,70 @@ export default function Auth({ mode, brand, onDone }: Props) {
         </div>
 
         <div className="auth-form">
-          <div className="field">
-            <label htmlFor="username">
-              <UserCog size={13} /> 用户名
-            </label>
-            <input
-              id="username"
-              className="input"
-              value={username}
-              autoComplete="username"
-              autoFocus
-              onChange={(event) => setUsername(event.target.value)}
-              placeholder={isSetup ? '例如 admin' : ''}
-              required
-            />
-          </div>
+          {!need2fa ? (
+            <>
+              <div className="field">
+                <label htmlFor="username">
+                  <UserCog size={13} /> 用户名
+                </label>
+                <input
+                  id="username"
+                  className="input"
+                  value={username}
+                  autoComplete="username"
+                  autoFocus
+                  onChange={(event) => setUsername(event.target.value)}
+                  placeholder={isSetup ? '例如 admin' : ''}
+                  required
+                />
+              </div>
 
-          <div className="field">
-            <label htmlFor="password">
-              <LockKeyhole size={13} /> 密码
-            </label>
-            <input
-              id="password"
-              className="input"
-              type="password"
-              value={password}
-              autoComplete={isSetup ? 'new-password' : 'current-password'}
-              onChange={(event) => setPassword(event.target.value)}
-              placeholder={isSetup ? '至少 10 个字符' : ''}
-              required
-            />
-          </div>
+              <div className="field">
+                <label htmlFor="password">
+                  <LockKeyhole size={13} /> 密码
+                </label>
+                <input
+                  id="password"
+                  className="input"
+                  type="password"
+                  value={password}
+                  autoComplete={isSetup ? 'new-password' : 'current-password'}
+                  onChange={(event) => setPassword(event.target.value)}
+                  placeholder={isSetup ? '至少 10 个字符' : ''}
+                  required
+                />
+              </div>
 
-          {isSetup && (
+              {isSetup && (
+                <div className="field">
+                  <label htmlFor="confirm">
+                    <LockKeyhole size={13} /> 确认密码
+                  </label>
+                  <input
+                    id="confirm"
+                    className="input"
+                    type="password"
+                    value={confirm}
+                    autoComplete="new-password"
+                    onChange={(event) => setConfirm(event.target.value)}
+                    required
+                  />
+                </div>
+              )}
+            </>
+          ) : (
             <div className="field">
-              <label htmlFor="confirm">
-                <LockKeyhole size={13} /> 确认密码
+              <label htmlFor="totp-code">
+                <KeyRound size={13} /> 二步验证码 / 恢复码
               </label>
               <input
-                id="confirm"
-                className="input"
-                type="password"
-                value={confirm}
-                autoComplete="new-password"
-                onChange={(event) => setConfirm(event.target.value)}
+                id="totp-code"
+                className="input mono"
+                value={totpCode}
+                autoComplete="one-time-code"
+                autoFocus
+                onChange={(event) => setTotpCode(event.target.value)}
+                placeholder="输入验证器 6 位数字或 XXXX-XXXX 恢复码"
                 required
               />
             </div>
@@ -125,8 +157,22 @@ export default function Auth({ mode, brand, onDone }: Props) {
 
           <button className="btn primary block" type="submit" disabled={busy}>
             {busy ? <LoaderCircle size={15} className="spin" /> : <ArrowRight size={15} />}
-            {isSetup ? '创建并进入' : '登录'}
+            {isSetup ? '创建并进入' : need2fa ? '验证并登录' : '登录'}
           </button>
+
+          {need2fa && (
+            <button
+              type="button"
+              className="btn ghost block sm"
+              onClick={() => {
+                setNeed2fa(false)
+                setTotpCode('')
+                setError('')
+              }}
+            >
+              返回修改账号密码
+            </button>
+          )}
         </div>
 
         <div className="auth-foot">

@@ -19,6 +19,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 
 from . import (
     aliyun,
+    backup,
     balance,
     billing,
     ddns,
@@ -166,6 +167,7 @@ SETTING_LABELS = {
     "notify_on_limit_stop": "超限停机通知（单台）",
     "notify_on_error": "异常通知",
     "notify_on_keepalive": "保活通知",
+    "notify_on_login": "异常登录通知",
     "ddns_enabled": "DDNS 开关",
     "ddns_provider": "DDNS 服务商",
     "ddns_cf_auth_mode": "DDNS 认证方式",
@@ -207,7 +209,15 @@ SETTING_LABELS = {
 }
 
 # 内部状态键不算「本次改动」，别让它们出现在事件摘要里
-SETTING_LABELS_SKIP = {"session_epoch", "initialized", "privacy_mask"}
+SETTING_LABELS_SKIP = {
+    "session_epoch",
+    "initialized",
+    "privacy_mask",
+    "totp_enabled",
+    "totp_secret",
+    "totp_recovery_codes",
+    "last_login_ip",
+}
 
 
 def _setting_labels(keys: list[str]) -> str:
@@ -882,25 +892,192 @@ def register(app: FastAPI) -> None:
         return response
 
     # -- 登录 -----------------------------------------------------------
+    def _parse_recovery_hashes(raw: str) -> list[str]:
+        try:
+            data = json.loads(raw or "[]")
+            return [str(x) for x in data if str(x)] if isinstance(data, list) else []
+        except Exception:
+            return []
+
+    def _fire_login_alert(config: dict[str, str], title: str, detail: str, level: str = "warning") -> None:
+        event_id = repo.add_event("system", title, detail, level=level)
+        if config.get("notify_on_login", "1") != "1":
+            return
+        if not notify.enabled_channels(config):
+            return
+        icon = "🔐" if level == "info" else "⚠️"
+        text = f"{icon} {title}\n{detail}"
+        html = f"<b>{icon} {title}</b>\n{detail}"
+        msg = notify.Message(kind="security", title=title, html=html, text=text)
+
+        def _send() -> None:
+            try:
+                results = notify.send_all(config, msg)
+                notify.note_notify(event_id, results)
+            except Exception:  # noqa: BLE001
+                log.exception("发送登录安全通知失败")
+
+        threading.Thread(target=_send, daemon=True, name="login-alert").start()
+
     @app.post("/api/v1/auth/login")
     def login(request: Request, payload: dict[str, Any]):  # noqa: ANN202
         keys = _client_keys(request)
+        client_ip = keys[-1]
         if _rate_limited(keys):
             raise HTTPException(status_code=429, detail="尝试过于频繁，请 5 分钟后再试")
 
         username = str(payload.get("username") or "").strip()
         password = str(payload.get("password") or "")
-        stored_user = repo.get_setting("admin_username")
-        stored_hash = repo.get_setting("admin_password")
+        totp_input = str(payload.get("totp_code") or "").strip()
+        config = repo.get_settings()
+        stored_user = config.get("admin_username") or ""
+        stored_hash = config.get("admin_password") or ""
 
         if username != stored_user or not security.verify_password(password, stored_hash):
             _record_failure(keys)
+            with _login_lock:
+                fail_count = len(_login_failures.get(client_ip, []))
+            if fail_count in (3, LOGIN_LIMIT):
+                _fire_login_alert(
+                    config,
+                    messages.ev("登录异常警告"),
+                    f"来源 IP {client_ip} 连续登录失败 {fail_count} 次（尝试账号：{username or '空'}）",
+                    level="warning",
+                )
             raise HTTPException(status_code=401, detail="用户名或密码不正确")
 
+        used_recovery = False
+        if config.get("totp_enabled") == "1":
+            if not totp_input:
+                return JSONResponse({"ok": False, "require_2fa": True})
+            secret = config.get("totp_secret") or ""
+            if not security.verify_totp(secret, totp_input):
+                hashes = _parse_recovery_hashes(config.get("totp_recovery_codes") or "[]")
+                matched, remaining = security.consume_recovery_code(totp_input, hashes)
+                if not matched:
+                    _record_failure(keys)
+                    raise HTTPException(status_code=401, detail="二步验证码或恢复码不正确")
+                used_recovery = True
+                repo.set_settings({"totp_recovery_codes": json.dumps(remaining)})
+
         _reset_failures(keys)
+        prev_ip = str(config.get("last_login_ip") or "").strip()
+        if client_ip and client_ip != "unknown" and client_ip != prev_ip:
+            repo.set_settings({"last_login_ip": client_ip})
+            if prev_ip:
+                _fire_login_alert(
+                    config,
+                    messages.ev("新 IP 登录提醒"),
+                    f"管理员 {username} 从新 IP {client_ip} 登录（上次 IP：{prev_ip}）",
+                    level="info",
+                )
+        if used_recovery:
+            _fire_login_alert(
+                config,
+                messages.ev("二步验证恢复码已使用"),
+                f"管理员 {username} 从 {client_ip} 使用一次性恢复码完成登录",
+                level="warning",
+            )
+
         response = JSONResponse({"ok": True, "username": username})
         _attach_session(response, username)
         return response
+
+    @app.post("/api/v1/auth/2fa/setup")
+    def setup_2fa(request: Request, user: str = Depends(require_admin)):  # noqa: ANN202
+        require_csrf(request)
+        secret = security.generate_totp_secret()
+        uri = security.totp_uri(secret, user, settings.BRAND)
+        return {"secret": secret, "uri": uri}
+
+    @app.post("/api/v1/auth/2fa/enable")
+    def enable_2fa(request: Request, payload: dict[str, Any], user: str = Depends(require_admin)):  # noqa: ANN202
+        require_csrf(request)
+        password = str(payload.get("password") or "")
+        secret = "".join(str(payload.get("secret") or "").strip().upper().split())
+        code = str(payload.get("code") or "").strip()
+        stored_hash = repo.get_setting("admin_password")
+        if not security.verify_password(password, stored_hash):
+            raise HTTPException(status_code=401, detail="当前登录密码不正确")
+        if len(secret) < 16:
+            raise ValueError("密钥无效，请重新生成")
+        if not security.verify_totp(secret, code):
+            raise ValueError("6 位动态验证码不正确，请确认验证器时间同步后重试")
+        recovery_codes = security.generate_recovery_codes(8)
+        hashed = [security.hash_recovery_code(c) for c in recovery_codes]
+        repo.set_settings(
+            {
+                "totp_enabled": "1",
+                "totp_secret": secret,
+                "totp_recovery_codes": json.dumps(hashed),
+            }
+        )
+        repo.add_event("system", messages.ev("已开启二步验证（2FA）"), f"管理员 {user} 已启用 TOTP 登录保护")
+        return {"ok": True, "recovery_codes": recovery_codes}
+
+    @app.post("/api/v1/auth/2fa/disable")
+    def disable_2fa(request: Request, payload: dict[str, Any], user: str = Depends(require_admin)):  # noqa: ANN202
+        require_csrf(request)
+        password = str(payload.get("password") or "")
+        code = str(payload.get("code") or "").strip()
+        config = repo.get_settings()
+        if not security.verify_password(password, config.get("admin_password") or ""):
+            raise HTTPException(status_code=401, detail="当前登录密码不正确")
+        if config.get("totp_enabled") == "1":
+            secret = config.get("totp_secret") or ""
+            ok = security.verify_totp(secret, code)
+            if not ok:
+                hashes = _parse_recovery_hashes(config.get("totp_recovery_codes") or "[]")
+                ok, _ = security.consume_recovery_code(code, hashes)
+            if not ok:
+                raise ValueError("请提供正确的 6 位验证码或恢复码以关闭二步验证")
+        repo.set_settings(
+            {
+                "totp_enabled": "0",
+                "totp_secret": "",
+                "totp_recovery_codes": "[]",
+            }
+        )
+        repo.add_event("system", messages.ev("已关闭二步验证（2FA）"), f"管理员 {user} 已停用 TOTP 登录保护", level="warning")
+        return {"ok": True}
+
+    # -- 加密备份与恢复 -------------------------------------------------
+    @app.post("/api/v1/backup/export")
+    def export_backup(request: Request, payload: dict[str, Any], user: str = Depends(require_admin)):  # noqa: ANN202
+        require_csrf(request)
+        passphrase = str(payload.get("passphrase") or "")
+        envelope, summary = backup.export_encrypted(passphrase)
+        ts_str = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+        filename = f"cdt-backup-{ts_str}.cdtbackup.json"
+        c = summary["counts"]
+        repo.add_event(
+            "system",
+            messages.ev("配置已导出加密备份"),
+            f"管理员 {user} 导出：{c['servers']} 台实例、{c['shift_groups']} 换班组、{c['balance_groups']} 均衡组、{c['dns_records']} 条 DNS",
+        )
+        return {"ok": True, "filename": filename, "summary": summary, "backup": envelope}
+
+    @app.post("/api/v1/backup/preview")
+    def preview_backup(request: Request, payload: dict[str, Any], user: str = Depends(require_admin)):  # noqa: ANN202, ARG001
+        require_csrf(request)
+        passphrase = str(payload.get("passphrase") or "")
+        content = payload.get("content")
+        summary = backup.preview_encrypted(content, passphrase)
+        return {"ok": True, "summary": summary}
+
+    @app.post("/api/v1/backup/restore")
+    def restore_backup(request: Request, payload: dict[str, Any], user: str = Depends(require_admin)):  # noqa: ANN202
+        require_csrf(request)
+        passphrase = str(payload.get("passphrase") or "")
+        content = payload.get("content")
+        summary = backup.restore_encrypted(content, passphrase)
+        c = summary["counts"]
+        repo.add_event(
+            "system",
+            messages.ev("已从加密备份恢复配置"),
+            f"管理员 {user} 恢复：{c['servers']} 台实例、{c['shift_groups']} 换班组、{c['balance_groups']} 均衡组、{c['dns_records']} 条 DNS",
+        )
+        return {"ok": True, "summary": summary}
 
     @app.post("/api/v1/auth/logout")
     def logout(request: Request, user: str = Depends(require_admin)):  # noqa: ANN202, ARG001
@@ -1559,6 +1736,10 @@ def register(app: FastAPI) -> None:
             "notify_on_limit_stop": config.get("notify_on_limit_stop") == "1",
             "notify_on_error": config.get("notify_on_error") == "1",
             "notify_on_keepalive": config.get("notify_on_keepalive") == "1",
+            "notify_on_login": config.get("notify_on_login", "1") == "1",
+            "totp_enabled": config.get("totp_enabled") == "1",
+            "totp_recovery_remaining": len(_parse_recovery_hashes(config.get("totp_recovery_codes") or "[]")),
+            "last_login_ip": config.get("last_login_ip") or "",
             "ddns": {
                 "enabled": config.get("ddns_enabled") == "1",
                 "provider": config.get("ddns_provider") or "cloudflare",
@@ -1697,6 +1878,7 @@ def register(app: FastAPI) -> None:
             "notify_on_limit_stop",
             "notify_on_error",
             "notify_on_keepalive",
+            "notify_on_login",
         ):
             put_bool(key, payload.get(key))
 

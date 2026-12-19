@@ -6,6 +6,16 @@
    全部复用原版 styles.css 的 CSS 变量，零污染其它页面与弹窗
    ========================================================================== */
 
+html {
+  overflow-y: scroll;
+  overflow-x: clip;
+  scrollbar-gutter: stable;
+}
+
+body {
+  overflow-x: clip;
+}
+
 .ab-shell {
   min-height: 100vh;
   display: flex;
@@ -344,6 +354,20 @@
   max-width: 1320px;
   margin: 0 auto;
   padding: 24px 28px 28px;
+}
+
+/* 锁定各子页面标题与竖条的顶部坐标，防止副标题长度或按钮换行把标题顶下去 */
+.ab-canvas .page-head {
+  align-items: flex-start;
+}
+
+.ab-canvas .page-head > div:first-child {
+  min-width: 0;
+}
+
+.ab-canvas .page-head .page-actions {
+  flex-shrink: 0;
+  padding-top: 2px;
 }
 
 /* 底部系统状态条（与主画布同宽居中对齐） */
@@ -1339,5 +1363,208 @@
   }
   .event-main:hover {
     background: transparent;
+  }
+}
+
+/* ============================================================================
+   安全与备份面板（2FA / 加密备份与恢复）
+   ========================================================================== */
+.sb-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sb-box {
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--panel-solid);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sb-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.sb-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.sb-sub {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.sb-subpanel {
+  margin-top: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sb-secret-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--panel-inset);
+  min-width: 0;
+}
+
+.sb-secret-label {
+  font-size: 11.5px;
+  color: var(--muted);
+  flex-shrink: 0;
+  min-width: 72px;
+}
+
+.sb-secret-code {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sb-rc-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.sb-rc-item {
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--panel-inset);
+  border: 1px solid var(--line);
+  font-size: 12px;
+  text-align: center;
+  color: var(--ink);
+}
+
+.sb-two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.sb-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  flex-wrap: wrap;
+}
+
+.sb-file-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sb-file-name {
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sb-preview {
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.sb-preview-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-size: 11.5px;
+  color: var(--ink-soft);
+}
+
+@media (max-width: 768px) {
+  .sb-two-col {
+    grid-template-columns: 1fr;
+  }
+  .sb-rc-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.sb-qr-layout {
+  display: flex;
+  align-items: flex-start;
+  gap: 18px;
+}
+
+.sb-qr-box {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 10px;
+  border-radius: var(--radius-md);
+  background: #ffffff;
+  border: 1px solid var(--line);
+}
+
+.sb-qr-img {
+  display: block;
+  border-radius: 6px;
+}
+
+.sb-qr-loading {
+  width: 168px;
+  height: 168px;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+}
+
+.sb-qr-hint {
+  font-size: 11px;
+  color: #475569;
+  font-weight: 500;
+}
+
+.sb-qr-form {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+@media (max-width: 768px) {
+  .sb-qr-layout {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .sb-qr-box {
+    align-self: center;
   }
 }

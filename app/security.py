@@ -6,14 +6,17 @@
 from __future__ import annotations
 
 import base64
+import gzip
 import hashlib
 import hmac
 import json
 import logging
 import os
 import secrets
+import struct
 import threading
 import time
+from urllib.parse import quote
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -222,3 +225,133 @@ def session_id(token: str) -> str:
         return ""
     _, signature = token.rsplit(".", 1)
     return hashlib.sha256(signature.encode()).hexdigest()[:32]
+
+
+# --------------------------------------------------------------------------
+# TOTP 二步验证（RFC 6238，SHA-1 / 6 位 / 30 秒，零第三方依赖）
+# --------------------------------------------------------------------------
+
+def generate_totp_secret() -> str:
+    """生成 160-bit Base32 密钥（32 字符，无填充），兼容主流验证器。"""
+    return base64.b32encode(os.urandom(20)).decode("ascii").rstrip("=")
+
+
+def _normalize_b32(secret: str) -> bytes:
+    cleaned = "".join(secret.strip().upper().split())
+    pad = "=" * (-len(cleaned) % 8)
+    return base64.b32decode(cleaned + pad, casefold=True)
+
+
+def totp_code(secret: str, for_time: float | None = None, step: int = 30, digits: int = 6) -> str:
+    key = _normalize_b32(secret)
+    counter = int((time.time() if for_time is None else for_time) // step)
+    msg = struct.pack(">Q", counter)
+    digest = hmac.new(key, msg, hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    code_int = (struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7FFFFFFF) % (10 ** digits)
+    return f"{code_int:0{digits}d}"
+
+
+def verify_totp(secret: str, code: str, *, window: int = 1, for_time: float | None = None) -> bool:
+    """校验 6 位动态口令，允许前后各 1 个周期（±30s）的时钟偏移。"""
+    cleaned = "".join(ch for ch in str(code or "") if ch.isdigit())
+    if len(cleaned) != 6 or not secret:
+        return False
+    now = time.time() if for_time is None else for_time
+    try:
+        for delta in range(-window, window + 1):
+            expected = totp_code(secret, for_time=now + delta * 30)
+            if hmac.compare_digest(expected, cleaned):
+                return True
+    except Exception:
+        return False
+    return False
+
+
+def totp_uri(secret: str, username: str, issuer: str = "") -> str:
+    iss = (issuer or settings.BRAND or "CDT-Management").strip()
+    label = f"{quote(iss)}:{quote(username)}"
+    return f"otpauth://totp/{label}?secret={secret}&issuer={quote(iss)}&algorithm=SHA1&digits=6&period=30"
+
+
+def generate_recovery_codes(count: int = 8) -> list[str]:
+    """生成一次性恢复码（XXXX-XXXX），避开易混淆字符（0/O/1/I）。"""
+    alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+    codes: list[str] = []
+    for _ in range(count):
+        left = "".join(secrets.choice(alphabet) for _ in range(4))
+        right = "".join(secrets.choice(alphabet) for _ in range(4))
+        codes.append(f"{left}-{right}")
+    return codes
+
+
+def hash_recovery_code(code: str) -> str:
+    norm = "".join(ch for ch in str(code or "").upper() if ch.isalnum())
+    return hashlib.sha256(f"cdt-rc:{norm}".encode("utf-8")).hexdigest()
+
+
+def consume_recovery_code(code: str, stored_hashes: list[str]) -> tuple[bool, list[str]]:
+    """若匹配则消耗该恢复码并返回剩余哈希列表。"""
+    norm = "".join(ch for ch in str(code or "").upper() if ch.isalnum())
+    if len(norm) < 8:
+        return False, stored_hashes
+    target = hash_recovery_code(norm)
+    remaining: list[str] = []
+    matched = False
+    for item in stored_hashes:
+        if not matched and hmac.compare_digest(str(item), target):
+            matched = True
+            continue
+        remaining.append(str(item))
+    return matched, remaining
+
+
+# --------------------------------------------------------------------------
+# 加密备份包（口令 PBKDF2-HMAC-SHA256 + gzip + AES-256-GCM）
+# --------------------------------------------------------------------------
+
+def encrypt_backup_blob(payload: dict, passphrase: str) -> dict:
+    if len(passphrase) < 8:
+        raise ValueError("备份口令至少需要 8 个字符")
+    salt = os.urandom(16)
+    nonce = os.urandom(12)
+    key = hashlib.pbkdf2_hmac("sha256", passphrase.encode("utf-8"), salt, PBKDF2_ROUNDS)
+    raw = gzip.compress(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    ciphertext = AESGCM(key).encrypt(nonce, raw, b"cdt-management-backup-v1")
+    return {
+        "format": "cdt-management-backup",
+        "version": 1,
+        "app_version": settings.VERSION,
+        "created_at": int(time.time()),
+        "kdf": "pbkdf2_sha256",
+        "rounds": PBKDF2_ROUNDS,
+        "salt": base64.b64encode(salt).decode("ascii"),
+        "nonce": base64.b64encode(nonce).decode("ascii"),
+        "ciphertext": base64.b64encode(ciphertext).decode("ascii"),
+    }
+
+
+def decrypt_backup_blob(envelope: dict, passphrase: str) -> dict:
+    if not isinstance(envelope, dict) or envelope.get("format") != "cdt-management-backup":
+        raise ValueError("不是有效的 CDT-Management 备份文件")
+    if int(envelope.get("version") or 0) != 1:
+        raise ValueError("不支持的备份文件版本")
+    if not passphrase:
+        raise ValueError("请输入备份口令")
+    try:
+        rounds = int(envelope.get("rounds") or PBKDF2_ROUNDS)
+        if rounds < 10_000 or rounds > 2_000_000:
+            raise ValueError("备份参数异常")
+        salt = base64.b64decode(str(envelope.get("salt") or ""))
+        nonce = base64.b64decode(str(envelope.get("nonce") or ""))
+        ciphertext = base64.b64decode(str(envelope.get("ciphertext") or ""))
+        key = hashlib.pbkdf2_hmac("sha256", passphrase.encode("utf-8"), salt, rounds)
+        raw = AESGCM(key).decrypt(nonce, ciphertext, b"cdt-management-backup-v1")
+        data = json.loads(gzip.decompress(raw).decode("utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("备份内容格式无效")
+        return data
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError("备份口令不正确或文件已损坏") from exc

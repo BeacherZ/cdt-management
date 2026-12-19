@@ -3,6 +3,7 @@ import {
   BellRing,
   Cloud,
   Download,
+  FileKey2,
   Github,
   Globe2,
   Info,
@@ -12,12 +13,14 @@ import {
   Palette,
   Save,
   Send,
+  ShieldCheck,
   SlidersHorizontal,
   TriangleAlert,
   UserRound,
 } from 'lucide-react'
 import { SLOW_TIMEOUT_MS, fetchLatestRelease, post } from '../api'
 import type { Settings } from '../types'
+import SecurityBackupPanel from './SecurityBackupPanel'
 import { Segmented, Switch } from './ui'
 
 type Props = {
@@ -27,7 +30,7 @@ type Props = {
   onDirtyChange?: (dirty: boolean) => void
 }
 
-type Tab = 'general' | 'ddns' | 'notify' | 'about'
+type Tab = 'general' | 'ddns' | 'notify' | 'security' | 'backup' | 'about'
 type NotifyTab = 'channel' | 'category'
 type SettingsDraft = Settings & {
   bark: Settings['bark'] & { device_key?: string; basic_password?: string }
@@ -46,6 +49,8 @@ const TABS: { key: Tab; label: string; icon: typeof SlidersHorizontal }[] = [
   { key: 'general', label: '常规设置', icon: SlidersHorizontal },
   { key: 'ddns', label: 'DDNS', icon: Cloud },
   { key: 'notify', label: '通知', icon: BellRing },
+  { key: 'security', label: '安全', icon: ShieldCheck },
+  { key: 'backup', label: '备份', icon: FileKey2 },
   { key: 'about', label: '关于', icon: Info },
 ]
 
@@ -1087,6 +1092,31 @@ export default function SettingsView({ settings, onSaved, onDirtyChange }: Props
               </>
             )}
 
+            {(tab === 'security' || tab === 'backup') && (
+              <SecurityBackupPanel
+                section={tab}
+                settings={settings}
+                notifyOnLogin={form.notify_on_login ?? true}
+                onToggleNotifyLogin={(next) => {
+                  patch((draft) => {
+                    draft.notify_on_login = next
+                  })
+                  void post('/api/v1/settings', { notify_on_login: next })
+                    .then(() => onSaved(next ? '已开启异常登录通知' : '已关闭异常登录通知'))
+                    .catch((err) => setError(err instanceof Error ? err.message : '保存失败'))
+                }}
+                onChanged={() => onSaved('安全与备份配置已更新')}
+                onNotify={(text, tone) => {
+                  if (tone === 'err') {
+                    setError(text)
+                  } else {
+                    setError('')
+                    setTestResult(`✅ ${text}`)
+                  }
+                }}
+              />
+            )}
+
             {tab === 'about' && <AboutPanel repo={form.repo ?? ''} version={form.version ?? ''} channel={form.channel ?? ''} />}
 
             {testResult && (
@@ -1109,7 +1139,7 @@ export default function SettingsView({ settings, onSaved, onDirtyChange }: Props
             )}
           </div>
 
-          {tab !== 'about' && (
+          {tab !== 'about' && tab !== 'security' && tab !== 'backup' && (
             <div className="settings-actions">
               <span className="foot-note">所有改动都在点「保存」后生效</span>
               <span className="spacer" />

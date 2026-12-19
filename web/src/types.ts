@@ -352,6 +352,10 @@ export type Settings = {
   notify_on_limit_stop: boolean
   notify_on_error: boolean
   notify_on_keepalive: boolean
+  notify_on_login?: boolean
+  totp_enabled?: boolean
+  totp_recovery_remaining?: number
+  last_login_ip?: string
   ddns: {
     enabled: boolean
     provider: string

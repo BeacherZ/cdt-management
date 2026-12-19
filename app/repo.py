@@ -16,6 +16,8 @@ _event_lock = threading.Lock()
 
 SENSITIVE_SETTINGS = {
     "admin_password",
+    "totp_secret",
+    "totp_recovery_codes",
     "ddns_cf_token",
     "ddns_cf_key",
     "notify_tg_token",

@@ -338,6 +338,12 @@ DEFAULTS: dict[str, str] = {
     "notify_on_limit_stop": "1",
     "notify_on_error": "1",
     "notify_on_keepalive": "1",
+    "notify_on_login": "1",
+    # 登录二步验证（TOTP）与最近登录 IP
+    "totp_enabled": "0",
+    "totp_secret": "",
+    "totp_recovery_codes": "[]",
+    "last_login_ip": "",
     # DDNS
     "ddns_enabled": "0",
     "ddns_provider": "cloudflare",
