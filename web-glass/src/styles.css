@@ -3531,15 +3531,15 @@ input[type='number']::-webkit-inner-spin-button {
 
   .inst-table tbody tr {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) minmax(0, auto) auto;
     grid-template-areas:
-      'status region'
-      'name   name'
-      'ident  ip'
-      'owner  cost'
-      'meter  meter';
+      'status region region'
+      'name   name   name'
+      'ident  ident  ip'
+      'owner  cost   cost'
+      'meter  meter  meter';
     align-items: center;
-    column-gap: 12px;
+    column-gap: 8px;
     row-gap: 6px;
     /* 拆掉外框后卡与卡之间直接面对页面背景，间距比原来（挤在大卡里）放松一点 */
     margin-bottom: 10px;
