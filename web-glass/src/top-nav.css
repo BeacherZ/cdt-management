@@ -728,7 +728,7 @@
     display: grid;
     grid-template-columns: repeat(4, 1fr);
     gap: 4px;
-    padding: 0 10px env(safe-area-inset-bottom, 0px);
+    padding: 6px 10px calc(6px + env(safe-area-inset-bottom, 0px));
     border-radius: 0;
     background: color-mix(in srgb, var(--panel-solid) 86%, transparent);
     backdrop-filter: blur(20px) saturate(160%);
@@ -745,43 +745,29 @@
     align-items: center;
     justify-content: center;
     gap: 2px;
-    height: 54px;
+    height: 46px;
     border: 0;
-    border-radius: 0;
+    border-radius: 999px;
     background: transparent;
     color: var(--muted);
     font-size: 11px;
     font-weight: 500;
     cursor: pointer;
-    transition: color var(--t-fast) var(--ease);
+    transition:
+      background var(--t-fast) var(--ease),
+      color var(--t-fast) var(--ease);
   }
 
   .ab-tab-item.on {
-    background: transparent;
-    color: var(--ink);
+    background: var(--accent-soft);
+    color: var(--accent);
     font-weight: 600;
     box-shadow: none;
   }
 
-  .ab-tab-item.on svg {
-    color: var(--accent);
-  }
-
-  .ab-tab-item.on::after {
-    content: '';
-    position: absolute;
-    top: 0;
-    left: 50%;
-    transform: translateX(-50%);
-    width: 28px;
-    height: 4px;
-    border-radius: 999px;
-    background: var(--accent);
-  }
-
   .ab-tab-badge {
     position: absolute;
-    top: 7px;
+    top: 3px;
     left: calc(50% + 11px);
     min-width: 15px;
     height: 14px;
@@ -799,7 +785,7 @@
   }
 
   .ab-tab-item.on .ab-tab-badge {
-    background: var(--accent-soft);
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
     color: var(--accent);
   }
 }
