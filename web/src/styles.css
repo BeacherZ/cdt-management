@@ -222,7 +222,7 @@ body {
   overflow-x: hidden;
 }
 
-/* 环境光：两团极淡的径向渐变，让纯色背景有纵深 */
+/* 环境光：柔和铺开的冷调径向渐变，避免角落与中段色温反差 */
 body::before {
   content: '';
   position: fixed;
@@ -230,19 +230,23 @@ body::before {
   pointer-events: none;
   z-index: 0;
   background:
-    radial-gradient(900px 480px at 8% -6%, var(--bg-sheen-1), transparent 62%),
-    radial-gradient(760px 420px at 96% 2%, var(--bg-sheen-2), transparent 58%);
+    radial-gradient(1200px 560px at 18% -10%, var(--bg-sheen-1), transparent 68%),
+    radial-gradient(1100px 520px at 84% -6%, var(--bg-sheen-2), transparent 66%);
 }
 
-/* 极细颗粒，避免大面积纯色出现色带 */
+/* 极细无色颗粒（仅深色下防色带；浅色保持纯透不泛黄） */
 body::after {
   content: '';
   position: fixed;
   inset: 0;
   pointer-events: none;
   z-index: 0;
-  opacity: 0.035;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)'/%3E%3C/svg%3E");
+  opacity: 0;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+:root[data-theme='dark'] body::after {
+  opacity: 0.03;
 }
 
 #root {

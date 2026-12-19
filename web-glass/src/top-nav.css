@@ -335,6 +335,7 @@ body {
 }
 
 .ab-icon-btn.on:hover {
+  background: color-mix(in srgb, var(--ink) 6.5%, transparent);
   color: var(--accent);
 }
 
