@@ -176,6 +176,7 @@ body {
   font-family: var(--mono);
   font-size: 11px;
   font-weight: 600;
+  font-synthesis: weight;
   background: var(--line-strong);
   color: var(--ink-soft);
   display: inline-flex;
@@ -558,6 +559,7 @@ body {
   font-family: var(--mono);
   font-size: 11px;
   font-weight: 600;
+  font-synthesis: weight;
   min-width: 20px;
   height: 19px;
   padding: 0 6px;
@@ -897,15 +899,15 @@ body {
 .dns-table-list .dns-row {
   display: grid;
   grid-template-columns:
-    minmax(165px, 1.05fr)
-    84px
-    176px
-    minmax(160px, 1.15fr)
-    minmax(215px, 1.35fr)
-    78px
+    minmax(170px, 0.9fr)
+    92px
+    172px
+    minmax(240px, 1.65fr)
+    minmax(150px, 0.9fr)
+    80px
     68px;
   align-items: center;
-  gap: 10px 14px;
+  gap: 10px 18px;
   padding: 0 18px;
 }
 
@@ -954,6 +956,7 @@ body {
   font-size: 13px;
   font-weight: 600;
   color: var(--ink);
+  background: var(--panel-inset);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1004,6 +1007,7 @@ body {
 
 .dns-table-list .dns-ip code {
   flex-shrink: 0;
+  background: var(--panel-inset);
   overflow: visible;
   text-overflow: clip;
 }

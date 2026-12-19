@@ -793,6 +793,7 @@ label {
 .dns-name {
   font-size: 13px;
   font-weight: 600;
+  font-synthesis: weight;
   color: var(--ink);
   min-width: 0;
   max-width: 100%;
@@ -3000,6 +3001,7 @@ input[type='number']::-webkit-inner-spin-button {
   font-family: var(--mono);
   font-size: 13px;
   font-weight: 600;
+  font-synthesis: weight;
   letter-spacing: 0;
   font-variant-numeric: tabular-nums;
   color: var(--ink);
@@ -4017,6 +4019,7 @@ input[type='number']::-webkit-inner-spin-button {
 .about-version-row b {
   font-family: var(--mono);
   font-weight: 600;
+  font-synthesis: weight;
   color: var(--ink);
 }
 
