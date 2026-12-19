@@ -957,7 +957,8 @@ export default function App() {
               <button
                 type="button"
                 className="ab-cmd-btn"
-                title="搜索实例、域名或执行快捷操作 (Ctrl+K)"
+                data-tip="搜索实例、域名或快捷操作"
+                aria-label="搜索实例、域名或快捷操作 (Ctrl+K)"
                 onClick={() => setCmdOpen(true)}
               >
                 <Search size={13} />
@@ -968,7 +969,8 @@ export default function App() {
               <button
                 type="button"
                 className="ab-icon-btn"
-                title="立即同步"
+                data-tip="立即同步"
+                aria-label="立即同步"
                 disabled={reconciling}
                 onClick={reconcile}
               >
@@ -978,7 +980,8 @@ export default function App() {
               <button
                 type="button"
                 className="ab-icon-btn"
-                title={resolvedDark ? '切换浅色模式' : '切换深色模式'}
+                data-tip={resolvedDark ? '切换浅色模式' : '切换深色模式'}
+                aria-label={resolvedDark ? '切换浅色模式' : '切换深色模式'}
                 onClick={() => void toggleQuickTheme()}
               >
                 {resolvedDark ? <Sun size={15} /> : <Moon size={15} />}
@@ -987,7 +990,8 @@ export default function App() {
               <button
                 type="button"
                 className={`ab-icon-btn${privacyMode ? ' on' : ''}`}
-                title={privacyMode ? '关闭隐私打码' : '开启隐私打码（实例 ID / IP / 域名以 * 脱敏）'}
+                data-tip={privacyMode ? '关闭隐私打码' : '开启隐私打码'}
+                aria-label={privacyMode ? '关闭隐私打码' : '开启隐私打码'}
                 aria-pressed={privacyMode}
                 onClick={() => void togglePrivacyMask()}
               >
@@ -1076,13 +1080,20 @@ export default function App() {
             <button
               type="button"
               className={`ab-icon-btn${view === 'settings' ? ' on' : ''}`}
-              title="系统设置"
+              data-tip="系统设置"
+              aria-label="系统设置"
               onClick={() => goTo('settings')}
             >
               <SettingsIcon size={15} />
             </button>
 
-            <button type="button" className="ab-icon-btn" title="退出登录" onClick={logout}>
+            <button
+              type="button"
+              className="ab-icon-btn"
+              data-tip="退出登录"
+              aria-label="退出登录"
+              onClick={logout}
+            >
               <LogOut size={15} />
             </button>
           </div>
