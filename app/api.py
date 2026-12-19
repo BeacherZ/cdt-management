@@ -937,13 +937,16 @@ def register(app: FastAPI) -> None:
             _record_failure(keys)
             with _login_lock:
                 fail_count = len(_login_failures.get(client_ip, []))
-            if fail_count in (3, LOGIN_LIMIT):
-                _fire_login_alert(
-                    config,
-                    messages.ev("登录异常警告"),
-                    f"来源 IP {client_ip} 连续登录失败 {fail_count} 次（尝试账号：{username or '空'}）",
-                    level="warning",
-                )
+            if fail_count in (3, LOGIN_MAX_FAILURES):
+                try:
+                    _fire_login_alert(
+                        config,
+                        messages.ev("登录异常警告"),
+                        f"来源 IP {client_ip} 连续登录失败 {fail_count} 次（尝试账号：{username or '空'}）",
+                        level="warning",
+                    )
+                except Exception:  # noqa: BLE001
+                    log.exception("记录登录异常告警失败")
             raise HTTPException(status_code=401, detail="用户名或密码不正确")
 
         used_recovery = False
