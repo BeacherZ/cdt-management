@@ -155,8 +155,8 @@
   font-family: var(--mono);
   font-size: 11px;
   font-weight: 600;
-  background: var(--panel-inset);
-  color: var(--muted);
+  background: var(--line-strong);
+  color: var(--ink-soft);
   display: inline-flex;
   align-items: center;
   justify-content: center;
