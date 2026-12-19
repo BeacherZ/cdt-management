@@ -444,7 +444,7 @@ export default function SecurityBackupPanel({
         <div className="sb-box">
           <div className="sb-title" style={{ marginBottom: 4 }}>导出加密备份</div>
           <div className="sb-sub" style={{ marginBottom: 10 }}>
-            使用 AES-256-GCM + PBKDF2 口令加密打包全部实例、AK/SK、换班/均衡/保活/DNS 与通知配置，支持跨宿主机直接迁移。
+            使用 AES-256-GCM + PBKDF2 口令加密打包全部实例、AK/SK、换班/均衡/保活/DNS、通知配置与近 30 天流量采样，支持跨宿主机直接迁移。口令仅用于本次加密且服务端不保存，请妥善保管。
           </div>
           <div className="field">
             <label>设置加密口令（至少 8 位）</label>

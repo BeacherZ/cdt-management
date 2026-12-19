@@ -309,45 +309,6 @@ export default function SettingsView({ settings, onSaved, onDirtyChange }: Props
               <>
                 <div className="section-head">
                   <h2>
-                    <KeyRound size={14} /> 账号
-                  </h2>
-                  <span className="section-sub">登录面板用的账号与密码</span>
-                </div>
-                <div className="account-card">
-                  <div className="grid-2">
-                    <div className="field">
-                      <label htmlFor="newuser">
-                        <UserRound size={12} /> 用户名
-                      </label>
-                      <input
-                        id="newuser"
-                        className="input"
-                        value={newUsername}
-                        onChange={(event) => setNewUsername(event.target.value)}
-                        placeholder="至少 3 个字符"
-                        autoComplete="username"
-                      />
-                    </div>
-                    <div className="field">
-                      <label htmlFor="newpw">登录密码</label>
-                      <input
-                        id="newpw"
-                        className="input"
-                        type="password"
-                        value={newPassword}
-                        onChange={(event) => setNewPassword(event.target.value)}
-                        placeholder="留空表示不修改，至少 8 个字符"
-                        autoComplete="new-password"
-                      />
-                    </div>
-                  </div>
-                  <div className="hint">
-                    改用户名或密码后，其它已登录的浏览器会立即退出，需要重新登录。
-                  </div>
-                </div>
-
-                <div className="section-head">
-                  <h2>
                     <SlidersHorizontal size={14} /> 运行参数
                   </h2>
                 </div>
@@ -381,7 +342,7 @@ export default function SettingsView({ settings, onSaved, onDirtyChange }: Props
                       }
                     />
                     <div className="hint">
-                      每轮巡检从这一秒开始，默认 0；多台实例串行查询，设一次即可，也可用于错开其他项目。
+                      每轮巡检从这一秒开始，默认 0；多台实例串行查询，设一次即可。
                     </div>
                   </div>
                   <div className="field">
@@ -1092,6 +1053,47 @@ export default function SettingsView({ settings, onSaved, onDirtyChange }: Props
               </>
             )}
 
+            {tab === 'security' && (
+              <>
+                <div className="section-head">
+                  <h2>
+                    <KeyRound size={14} /> 账号
+                  </h2>
+                  <span className="section-sub">登录面板用的账号与密码</span>
+                </div>
+                <div className="grid-2">
+                  <div className="field">
+                    <label htmlFor="newuser">
+                      <UserRound size={12} /> 用户名
+                    </label>
+                    <input
+                      id="newuser"
+                      className="input"
+                      value={newUsername}
+                      onChange={(event) => setNewUsername(event.target.value)}
+                      placeholder="至少 3 个字符"
+                      autoComplete="username"
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="newpw">登录密码</label>
+                    <input
+                      id="newpw"
+                      className="input"
+                      type="password"
+                      value={newPassword}
+                      onChange={(event) => setNewPassword(event.target.value)}
+                      placeholder="留空表示不修改，至少 8 个字符"
+                      autoComplete="new-password"
+                    />
+                  </div>
+                </div>
+                <div className="hint" style={{ marginTop: -6 }}>
+                  改用户名或密码后，其它已登录的浏览器会立即退出，需要重新登录。
+                </div>
+              </>
+            )}
+
             {(tab === 'security' || tab === 'backup') && (
               <SecurityBackupPanel
                 section={tab}
@@ -1139,7 +1141,7 @@ export default function SettingsView({ settings, onSaved, onDirtyChange }: Props
             )}
           </div>
 
-          {tab !== 'about' && tab !== 'security' && tab !== 'backup' && (
+          {tab !== 'about' && tab !== 'backup' && (
             <div className="settings-actions">
               <span className="foot-note">所有改动都在点「保存」后生效</span>
               <span className="spacer" />
