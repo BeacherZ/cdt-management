@@ -336,7 +336,7 @@ export default function SettingsView({ settings, onSaved, onDirtyChange }: Props
                         type="password"
                         value={newPassword}
                         onChange={(event) => setNewPassword(event.target.value)}
-                        placeholder="留空表示不修改，至少 10 个字符"
+                        placeholder="留空表示不修改，至少 8 个字符"
                         autoComplete="new-password"
                       />
                     </div>

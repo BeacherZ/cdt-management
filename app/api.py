@@ -877,8 +877,8 @@ def register(app: FastAPI) -> None:
         password = str(payload.get("password") or "")
         if len(username) < 3:
             raise ValueError("用户名至少 3 个字符")
-        if len(password) < 10:
-            raise ValueError("密码至少 10 个字符")
+        if len(password) < 8:
+            raise ValueError("密码至少 8 个字符")
         repo.set_settings(
             {
                 "admin_username": username,
@@ -1976,8 +1976,8 @@ def register(app: FastAPI) -> None:
                 new_session_user = new_username
 
         if new_password:
-            if len(str(new_password)) < 10:
-                raise ValueError("新密码至少 10 个字符")
+            if len(str(new_password)) < 8:
+                raise ValueError("新密码至少 8 个字符")
             updates["admin_password"] = security.hash_password(str(new_password))
             bumped_epoch = int(time.time())
             updates["session_epoch"] = str(bumped_epoch)

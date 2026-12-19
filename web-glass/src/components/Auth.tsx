@@ -21,8 +21,8 @@ export default function Auth({ mode, brand, onDone }: Props) {
     event.preventDefault()
     setError('')
     if (mode === 'setup') {
-      if (password.length < 10) {
-        setError('密码至少 10 个字符')
+      if (password.length < 8) {
+        setError('密码至少 8 个字符')
         return
       }
       if (password !== confirm) {
@@ -108,7 +108,7 @@ export default function Auth({ mode, brand, onDone }: Props) {
                   value={password}
                   autoComplete={isSetup ? 'new-password' : 'current-password'}
                   onChange={(event) => setPassword(event.target.value)}
-                  placeholder={isSetup ? '至少 10 个字符' : ''}
+                  placeholder={isSetup ? '至少 8 个字符' : ''}
                   required
                 />
               </div>

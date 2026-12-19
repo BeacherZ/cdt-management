@@ -130,8 +130,8 @@ def _bootstrap_admin() -> None:
     password = settings.BOOTSTRAP_PASSWORD
     if not username or not password:
         return
-    if len(password) < 10:
-        log.warning("CDT_ADMIN_PASSWORD 少于 10 个字符，忽略自动初始化")
+    if len(password) < 8:
+        log.warning("CDT_ADMIN_PASSWORD 少于 8 个字符，忽略自动初始化")
         return
     repo.set_settings(
         {
