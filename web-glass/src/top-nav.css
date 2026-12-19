@@ -121,7 +121,7 @@ body {
   border: 0;
   background: transparent;
   color: var(--muted);
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
@@ -261,7 +261,7 @@ body {
 .ab-cmd-kbd,
 .ct-cmd-kbd {
   font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: 11px;
   padding: 1px 6px;
   border-radius: 999px;
   background: var(--panel-solid);
@@ -297,7 +297,7 @@ body {
   border: 1px solid var(--line);
   box-shadow: var(--shadow-1);
   color: var(--ink);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   line-height: 1.3;
   white-space: nowrap;
@@ -691,7 +691,7 @@ body {
 .cmd-item-sub {
   margin-left: auto;
   font-family: var(--mono);
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--muted-soft);
 }
 
@@ -702,7 +702,7 @@ body {
   padding: 8px 16px;
   border-top: 1px solid var(--line);
   background: var(--panel-soft);
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--muted-soft);
 }
 
@@ -865,7 +865,7 @@ body {
     background: var(--line-strong);
     color: var(--ink);
     font-family: var(--mono);
-    font-size: 9.5px;
+    font-size: 10px;
     font-weight: 600;
     line-height: 1;
     display: inline-flex;
@@ -979,7 +979,7 @@ body {
   align-items: center;
   gap: 6px;
   max-width: 100%;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--ink-soft);
 }
 
@@ -1062,7 +1062,7 @@ body {
     white-space: normal;
   }
   .dns-table-list .dns-ip code {
-    font-size: 11.5px;
+    font-size: 12px;
     padding: 1px 6px;
   }
   .dns-table-list .dns-row:has(.dns-ip .want) .dns-ip {
@@ -1077,7 +1077,7 @@ body {
     grid-column: 2;
     justify-self: end;
     text-align: right;
-    font-size: 11.5px;
+    font-size: 12px;
   }
   .dns-table-list .dns-row-actions {
     grid-column: 3;
@@ -1097,19 +1097,10 @@ body {
   gap: 10px;
   padding: 11px 14px;
   border-radius: var(--radius-md);
-  background: var(--panel-soft);
+  background: transparent;
   border: 1px solid var(--line);
   margin-bottom: 10px;
   flex-wrap: wrap;
-}
-
-.nd-hero.is-live {
-  border-color: color-mix(in srgb, var(--accent) 26%, var(--line));
-  background: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--accent-soft) 55%, var(--panel-soft)),
-    var(--panel-soft) 60%
-  );
 }
 
 .nd-actions {
@@ -1268,7 +1259,7 @@ body {
   justify-content: space-between;
   gap: 8px;
   min-height: 28px;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 400;
   color: var(--ink);
 }
@@ -1304,12 +1295,12 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--ink-soft);
 }
 
 .nd-remark-label {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--muted);
   flex-shrink: 0;
@@ -1404,7 +1395,7 @@ body {
 }
 
 .sb-title {
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 600;
   color: var(--ink);
 }
@@ -1435,7 +1426,7 @@ body {
 }
 
 .sb-secret-label {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--muted);
   flex-shrink: 0;
   min-width: 72px;
@@ -1522,7 +1513,7 @@ body {
   display: flex;
   flex-wrap: wrap;
   gap: 6px 12px;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--ink-soft);
 }
 
