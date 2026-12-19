@@ -156,7 +156,7 @@ export default function NodeDetailModal({
           <span className="nd-kv-label">地域 / 站点</span>
           <span className="nd-kv-val" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
             <MapPin size={11} style={{ color: 'var(--muted)', flexShrink: 0 }} />
-            {regionLabel(server.region_id)} · {server.site === 'international' ? '国际' : '国内'}
+            {regionLabel(server.region_id)} · {server.site === 'international' ? '国际' : '中国'}
           </span>
         </div>
         <div className="nd-meta-cell">

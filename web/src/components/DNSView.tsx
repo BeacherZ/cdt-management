@@ -138,15 +138,18 @@ function BindPicker({
     const menu = menuRef.current
     if (!box || !menu) return
     const rect = box.getBoundingClientRect()
-    const gap = 6
-    const below = window.innerHeight - rect.bottom - gap
-    const above = rect.top - gap
+    const gap = 8
+    const navBottom = document.querySelector('.ab-nav-wrap')?.getBoundingClientRect().bottom ?? 0
+    const tabRect = document.querySelector('.ab-tabbar')?.getBoundingClientRect()
+    const bottomLimit = tabRect && tabRect.height > 0 ? tabRect.top : window.innerHeight
+    const below = bottomLimit - rect.bottom - gap
+    const above = rect.top - navBottom - gap
     // 上限跟 CSS 对齐：手机 264、桌面 400（见 styles.css 的 .bind-menu）
     const cap = window.innerWidth <= 700 ? 264 : 400
     const need = Math.min(menu.scrollHeight, cap)
     const up = below < need && above > below
     setFlip(up)
-    menu.style.maxHeight = `${Math.round(Math.max(140, Math.min(need, up ? above : below)))}px`
+    menu.style.maxHeight = `${Math.round(Math.max(120, Math.min(need, up ? above : below)))}px`
     const active = activeRef.current
     if (active) {
       menu.scrollTop = Math.max(0, active.offsetTop - menu.clientHeight / 2 + active.offsetHeight / 2)

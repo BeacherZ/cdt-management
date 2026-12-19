@@ -1203,21 +1203,24 @@ export default function App() {
 
       {/* 底部极简状态条 */}
       <footer className="ab-foot">
-        <Badge tone={stale ? 'amber' : 'green'} pulse={!stale}>
-          {stale ? '连接异常，数据可能已过期' : '实时轮询中'}
-        </Badge>
-        <span className="tabular">
-          同步间隔 {settings.reconcile_interval}s
-          {Number(settings.reconcile_offset) > 0 ? `（第 ${settings.reconcile_offset}s）` : ''} ·{' '}
-          {overview.timezone}
-        </span>
-        {!settings.sdk_ready && <Badge tone="amber">阿里云 SDK 未就绪</Badge>}
-        {settings.dry_run && <Badge tone="amber">DRY RUN</Badge>}
-        <span className="spacer" />
-        <span className="mono" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-          <Zap size={11} />
-          {overview.channel === 'dev' ? 'dev' : `v${overview.version}`}
-        </span>
+        <div className="ab-foot-status">
+          <Badge tone={stale ? 'amber' : 'green'} pulse={!stale}>
+            {stale ? '连接异常，数据可能已过期' : '实时轮询中'}
+          </Badge>
+          {!settings.sdk_ready && <Badge tone="amber">阿里云 SDK 未就绪</Badge>}
+          {settings.dry_run && <Badge tone="amber">DRY RUN</Badge>}
+        </div>
+        <div className="ab-foot-meta">
+          <span className="tabular">
+            同步间隔 {settings.reconcile_interval}s
+            {Number(settings.reconcile_offset) > 0 ? `（第 ${settings.reconcile_offset}s）` : ''} ·{' '}
+            {overview.timezone}
+          </span>
+          <span className="mono ab-foot-ver">
+            <Zap size={11} />
+            {overview.channel === 'dev' ? 'dev' : `v${overview.version}`}
+          </span>
+        </div>
       </footer>
 
       {/* 手机端悬浮毛玻璃胶囊底栏 */}
