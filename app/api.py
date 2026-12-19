@@ -906,9 +906,10 @@ def register(app: FastAPI) -> None:
         if not notify.enabled_channels(config):
             return
         icon = "🔐" if level == "info" else "⚠️"
-        text = f"{icon} {title}\n{detail}"
-        html = f"<b>{icon} {title}</b>\n{detail}"
-        msg = notify.Message(kind="security", title=title, html=html, text=text)
+        notify_title = f"CDT {title}"
+        text = f"{icon} {notify_title}\n{detail}"
+        html = f"<b>{icon} {notify_title}</b>\n{detail}"
+        msg = notify.Message(kind="security", title=notify_title, html=html, text=text)
 
         def _send() -> None:
             try:
@@ -1015,7 +1016,12 @@ def register(app: FastAPI) -> None:
                 "totp_recovery_codes": json.dumps(hashed),
             }
         )
-        repo.add_event("system", messages.ev("已开启二步验证（2FA）"), f"管理员 {user} 已启用 TOTP 登录保护")
+        _fire_login_alert(
+            repo.get_settings(),
+            messages.ev("已开启二步验证"),
+            f"管理员 {user} 已启用 TOTP 登录保护",
+            level="info",
+        )
         return {"ok": True, "recovery_codes": recovery_codes}
 
     @app.post("/api/v1/auth/2fa/disable")
@@ -1041,7 +1047,12 @@ def register(app: FastAPI) -> None:
                 "totp_recovery_codes": "[]",
             }
         )
-        repo.add_event("system", messages.ev("已关闭二步验证（2FA）"), f"管理员 {user} 已停用 TOTP 登录保护", level="warning")
+        _fire_login_alert(
+            config,
+            messages.ev("已关闭二步验证"),
+            f"管理员 {user} 已停用 TOTP 登录保护",
+            level="warning",
+        )
         return {"ok": True}
 
     # -- 加密备份与恢复 -------------------------------------------------
