@@ -24,8 +24,8 @@
 
   /* 表面 */
   --bg: #eceff3;
-  --bg-sheen-1: rgba(16, 122, 88, 0.13);
-  --bg-sheen-2: rgba(38, 99, 184, 0.1);
+  --bg-sheen-1: rgba(14, 128, 112, 0.085);
+  --bg-sheen-2: rgba(14, 128, 112, 0.028);
   --panel: rgba(255, 255, 255, 0.72);
   --panel-solid: #ffffff;
   --panel-soft: rgba(244, 246, 248, 0.9);
@@ -222,16 +222,25 @@ body {
   overflow-x: hidden;
 }
 
-/* 环境光：柔和铺开的冷调径向渐变，避免角落与中段色温反差 */
+/* 环境光：浅色使用顶部居中单一超宽冷青绿柔光，消除左右撞色断层；深色保留双色微光 */
 body::before {
   content: '';
   position: fixed;
   inset: 0;
   pointer-events: none;
   z-index: 0;
+  background: radial-gradient(
+    135% 520px at 50% -14%,
+    var(--bg-sheen-1) 0%,
+    var(--bg-sheen-2) 48%,
+    transparent 76%
+  );
+}
+
+:root[data-theme='dark'] body::before {
   background:
-    radial-gradient(1200px 560px at 18% -10%, var(--bg-sheen-1), transparent 68%),
-    radial-gradient(1100px 520px at 84% -6%, var(--bg-sheen-2), transparent 66%);
+    radial-gradient(900px 480px at 8% -6%, var(--bg-sheen-1), transparent 62%),
+    radial-gradient(760px 420px at 96% 2%, var(--bg-sheen-2), transparent 58%);
 }
 
 /* 极细无色颗粒（仅深色下防色带；浅色保持纯透不泛黄） */
