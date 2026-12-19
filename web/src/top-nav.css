@@ -32,10 +32,19 @@ body {
   margin-top: 0;
   display: flex;
   justify-content: center;
+  border-bottom: 1px solid var(--line);
+}
+
+/* 毛玻璃背景放独立伪元素，避免成为 backdrop-filter 祖先导致下拉菜单嵌套模糊失效 */
+.ab-nav-wrap::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
   background: color-mix(in srgb, var(--panel-solid) 86%, transparent);
   backdrop-filter: blur(20px) saturate(160%);
   -webkit-backdrop-filter: blur(20px) saturate(160%);
-  border-bottom: 1px solid var(--line);
 }
 
 .ab-pill {
@@ -444,11 +453,9 @@ body {
   min-width: 172px;
   padding: 6px;
   border-radius: 16px;
-  background: color-mix(in srgb, var(--panel-solid) 95%, transparent);
-  backdrop-filter: blur(22px) saturate(160%);
-  -webkit-backdrop-filter: blur(22px) saturate(160%);
-  border: 1px solid var(--line);
-  box-shadow: var(--shadow-2);
+  background: var(--panel-solid);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow-pop);
   display: flex;
   flex-direction: column;
   gap: 2px;

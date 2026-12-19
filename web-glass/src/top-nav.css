@@ -32,10 +32,19 @@ body {
   margin-top: 0;
   display: flex;
   justify-content: center;
-  background: color-mix(in srgb, var(--panel-solid) 86%, transparent);
-  backdrop-filter: blur(20px) saturate(160%);
-  -webkit-backdrop-filter: blur(20px) saturate(160%);
   border-bottom: 1px solid var(--line);
+}
+
+/* 毛玻璃背景放独立伪元素，避免成为 backdrop-filter 祖先导致下拉菜单嵌套模糊失效 */
+.ab-nav-wrap::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--panel) 92%, var(--panel-solid) 8%);
+  backdrop-filter: blur(12px) saturate(1.15);
+  -webkit-backdrop-filter: blur(12px) saturate(1.15);
 }
 
 .ab-pill {
@@ -451,11 +460,9 @@ body {
   min-width: 172px;
   padding: 6px;
   border-radius: 16px;
-  background: color-mix(in srgb, var(--panel-solid) 95%, transparent);
-  backdrop-filter: blur(22px) saturate(160%);
-  -webkit-backdrop-filter: blur(22px) saturate(160%);
-  border: 1px solid var(--line);
-  box-shadow: var(--shadow-2);
+  background: color-mix(in srgb, #ffffff 82%, var(--sky-fill) 18%);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow-pop);
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -469,6 +476,10 @@ body {
     opacity 0.2s cubic-bezier(0.22, 1, 0.36, 1),
     transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
     visibility 0.2s linear;
+}
+
+:root[data-theme='dark'] .ab-auto-menu {
+  background: #17202c;
 }
 
 /* 透明桥接区：防止鼠标从按钮滑入菜单时意外断连 */
